@@ -19,9 +19,17 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
     ALTER TABLE devices ADD COLUMN IF NOT EXISTS cancel_active_at TIMESTAMP;
     ALTER TABLE devices ADD COLUMN IF NOT EXISTS cancel_runs INT NOT NULL DEFAULT 0;
     ALTER TABLE devices ADD COLUMN IF NOT EXISTS cancel_seen_at TIMESTAMP;
+    ALTER TABLE devices ADD COLUMN IF NOT EXISTS cancel_country VARCHAR(4);
+    ALTER TABLE devices ADD COLUMN IF NOT EXISTS cancel_app VARCHAR(12);
   `).catch(err => console.error('cancel schema error:', err));
 
   const nowIso = d => (d ? new Date(d).toISOString() : null);
+
+  // Страна телефона (по SIM) и приложение: «cancel» — отдельное «Отмена Pro», «radar» — Taxi Radar.
+  const countryOf = b => (b && typeof b.country === 'string' && /^[a-z]{2}$/i.test(b.country)) ? b.country.toUpperCase() : null;
+  const appOf = b => (b && (b.app === 'cancel' || b.app === 'radar')) ? b.app : null;
+  const FLAGS = { MD: '🇲🇩', KZ: '🇰🇿', RU: '🇷🇺', AM: '🇦🇲', UA: '🇺🇦', RO: '🇷🇴', BY: '🇧🇾', UZ: '🇺🇿', KG: '🇰🇬', GE: '🇬🇪', AZ: '🇦🇿' };
+  const flag = c => (c ? (FLAGS[c] || '🌐') + ' ' + c : '');
 
   // Ответ «Отмены» с подписью (см. signing.js): приложение 2.5+ верит active:true только с ней.
   function reply(req, res, deviceId, body) {
@@ -57,7 +65,8 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
       // Приложение раз в минуту шлёт running:true, пока скрипт «Отмена» включён: так видно, кто работает сейчас.
       // Любое обращение приложения «Отмены» — «на связи». Приложения 2.5.x, пока скрипт включён, спрашивают сервер раз в минуту
       // и без нашей новой отметки, так что видны и те, кто ещё не обновился.
-      pool.query('UPDATE devices SET cancel_seen_at = NOW() WHERE device_id = $1', [deviceId]).catch(() => {});
+      pool.query('UPDATE devices SET cancel_seen_at = NOW(), cancel_country = COALESCE($2, cancel_country), cancel_app = COALESCE($3, cancel_app) WHERE device_id = $1',
+        [deviceId, countryOf(req.body), appOf(req.body)]).catch(() => {});
       let ping;
       if (req.body.running === true) {
         // runs — сколько раз скрипт сработал на этом телефоне (только растёт).
@@ -89,11 +98,12 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
 
       const expires = new Date(Date.now() + TRIAL_HOURS * 3600 * 1000);
       await pool.query(
-        `INSERT INTO devices (device_id, cancel_expires, cancel_trial_at, last_seen, status, type)
-         VALUES ($1, $2, NOW(), NOW(), 'active', 'Отмена · тест')
+        `INSERT INTO devices (device_id, cancel_expires, cancel_trial_at, last_seen, status, type, cancel_country, cancel_app)
+         VALUES ($1, $2, NOW(), NOW(), 'active', 'Отмена · тест', $3, $4)
          ON CONFLICT (device_id) DO UPDATE
-         SET cancel_expires = $2, cancel_trial_at = NOW(), last_seen = NOW()`,
-        [deviceId, expires]
+         SET cancel_expires = $2, cancel_trial_at = NOW(), last_seen = NOW(),
+             cancel_country = COALESCE($3, devices.cancel_country), cancel_app = COALESCE($4, devices.cancel_app)`,
+        [deviceId, expires, countryOf(req.body), appOf(req.body)]
       );
       reply(req, res, deviceId, { ok: true, active: true, expires: expires.toISOString(), hours_left: TRIAL_HOURS });
     } catch (err) {
@@ -159,11 +169,13 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
   app.get('/admin/cancel', async (req, res) => {
     try {
       const q = String(req.query.q || '').trim();
+      const country = String(req.query.country || '').toUpperCase().replace(/[^A-Z?]/g, '').slice(0, 2);
       const keys = (await pool.query(
         "SELECT * FROM app_keys WHERE product = 'cancel' ORDER BY created DESC NULLS LAST LIMIT 200"
       )).rows;
       const all = (await pool.query(
-        `SELECT device_id, device_info, cancel_key, cancel_expires, cancel_trial_at, cancel_banned, cancel_active_at, cancel_runs, cancel_seen_at
+        `SELECT device_id, device_info, cancel_key, cancel_expires, cancel_trial_at, cancel_banned, cancel_active_at, cancel_runs, cancel_seen_at,
+                cancel_country, cancel_app
          FROM devices WHERE cancel_expires IS NOT NULL OR cancel_trial_at IS NOT NULL OR cancel_banned
          ORDER BY cancel_expires DESC NULLS LAST`
       )).rows;
@@ -180,10 +192,21 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
       const runningN = all.filter(s => runningNow(s) || onlineNow(s)).length;
       const dayAgo = all.filter(s => s.cancel_active_at && now - new Date(s.cancel_active_at) < 24 * 3600000).length;
 
-      let subs = all;
+      // По странам: сколько устройств и сколько активных подписок
+      const byCountry = {};
+      for (const s of all) {
+        const c = s.cancel_country || '?';
+        byCountry[c] = byCountry[c] || { n: 0, active: 0, pro: 0 };
+        byCountry[c].n++; if (isActive(s)) byCountry[c].active++; if (s.cancel_app === 'cancel') byCountry[c].pro++;
+      }
+      const countryChips = Object.entries(byCountry).sort((a, b) => b[1].n - a[1].n).map(([c, v]) =>
+        `<a href="/admin/cancel?country=${encodeURIComponent(c)}" style="display:inline-block;margin:4px;padding:8px 12px;border-radius:20px;text-decoration:none;border:1px solid #bee3f8;${country === c ? 'background:#2b6cb0;color:#fff;' : 'background:#ebf8ff;color:#2b6cb0;'}">
+          ${c === '?' ? '❔ не известно' : flag(c)} · <b>${v.n}</b> · ✅ ${v.active}${v.pro ? ` · «Отмена Pro» ${v.pro}` : ''}</a>`).join('');
+
+      let subs = country ? all.filter(s => (s.cancel_country || '?') === country) : all;
       if (q) {
         const ql = q.toLowerCase();
-        subs = all.filter(s => [s.device_id, s.device_info, s.cancel_key].some(v => String(v || '').toLowerCase().includes(ql)));
+        subs = subs.filter(s => [s.device_id, s.device_info, s.cancel_key].some(v => String(v || '').toLowerCase().includes(ql)));
       }
       subs = subs.slice(0, 500);
 
@@ -213,6 +236,7 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
           <td style="white-space:nowrap;">${status}${live}${runsHtml}</td>
           <td><div style="font-weight:bold;">${escapeHtml(s.cancel_key || '—')}</div><div style="font-size:12px;color:#718096;">${s.cancel_trial_at ? 'тест ' + fmt(s.cancel_trial_at) : ''}</div></td>
           <td><div style="font-weight:600;">${s.device_info ? escapeHtml(s.device_info) : '<span style="color:#a0aec0;">—</span>'}</div>
+            <div style="font-size:12px;color:#4a5568;">${flag(s.cancel_country)}${s.cancel_app === 'cancel' ? ' · <b style="color:#c05621;">Отмена Pro</b>' : s.cancel_app === 'radar' ? ' · Taxi Radar' : ''}</div>
             <code style="background:#feebc8;color:#c05621;padding:2px 6px;border-radius:4px;font-size:12px;">${escapeHtml(s.device_id)}</code></td>
           <td>${fmt(s.cancel_expires)}${left}</td>
           <td style="white-space:nowrap;">
@@ -254,6 +278,7 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
             <div class="stat-box"><div>🚫 В бане</div><div class="stat-num" style="color:#e53e3e;">${bannedN}</div></div>
             <div class="stat-box"><div>🎁 Взяли тест</div><div class="stat-num">${trialN}</div></div>
           </div>
+          <div style="margin:6px 0 10px;">🌍 По странам: ${countryChips || '—'} ${country ? '<a href="/admin/cancel" style="margin-left:8px;">все страны</a>' : ''}</div>
           <p style="font-size:13px;color:#4a5568;">Ключи «Отмены» не подходят к радару и наоборот. Бан и дни здесь действуют только на «Отмену».</p>
         </div>
         <div class="card">
@@ -270,9 +295,10 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
           <form method="GET" action="/admin/cancel" style="display:flex;gap:8px;margin:6px 0 4px;">
             <input name="q" value="${escapeHtml(q)}" placeholder="Поиск: ID устройства, ключ или модель телефона" style="flex:1;padding:12px;font-size:16px;border:2px solid #bee3f8;border-radius:8px;">
             <button style="background:#2b6cb0;color:#fff;border:none;padding:12px 18px;border-radius:8px;font-weight:bold;font-size:16px;cursor:pointer;">Найти</button>
+            ${country ? `<input type="hidden" name="country" value="${escapeHtml(country)}">` : ''}
             ${q ? '<a href="/admin/cancel" style="align-self:center;">сбросить</a>' : ''}
           </form>
-          ${q ? `<p>Найдено: <b>${subs.length}</b> из ${all.length}</p>` : ''}
+          ${q || country ? `<p>Найдено: <b>${subs.length}</b> из ${all.length}${country ? ' · страна ' + escapeHtml(flag(country) || country) : ''}</p>` : ''}
           <table>
             <thead><tr><th>Статус</th><th>Ключ</th><th>Телефон / ID</th><th>Истекает</th><th>Действие</th></tr></thead>
             <tbody>${rows || '<tr><td colspan="5" align="center">Нет устройств</td></tr>'}</tbody>
