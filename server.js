@@ -298,6 +298,7 @@ app.get('/api/app-config', (req, res) => {
     // Тарифы «Отмены» (дни и цена) и пакет «Радар + Отмена»: чем дольше срок, тем дешевле день.
     cancel_tariffs: require('./plans').cancelTariffs(),
     bundle_price: require('./plans').bundlePrice(),
+    cancel_note: require('./plans').cancelNote(),
     currency: process.env.CURRENCY || 'лей',
     surge_base: surgeBase(),
     // Загруженный на /admin/apk файл: версия, «что нового» и ссылка на скачивание.
