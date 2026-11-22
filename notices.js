@@ -29,6 +29,12 @@ module.exports = function setupNotices(app, pool, { isValidDeviceId, escapeHtml 
       active BOOLEAN NOT NULL DEFAULT true,
       created TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    CREATE TABLE IF NOT EXISTS app_nudges (
+      key VARCHAR(30) PRIMARY KEY,
+      enabled BOOLEAN NOT NULL DEFAULT true,
+      text_ru VARCHAR(600) NOT NULL DEFAULT '',
+      text_ro VARCHAR(600) NOT NULL DEFAULT ''
+    );
   `).then(refresh).catch(e => console.error('notices init error:', e));
 
   let current = null; // действующее сообщение — в app-config без запроса к базе
@@ -36,7 +42,20 @@ module.exports = function setupNotices(app, pool, { isValidDeviceId, escapeHtml 
     const r = await pool.query(
       'SELECT id, text, below_version FROM announcements WHERE active AND (until IS NULL OR until > NOW()) ORDER BY id DESC LIMIT 1');
     current = r.rows[0] || null;
+    const n = await pool.query('SELECT key, enabled, text_ru, text_ro FROM app_nudges');
+    nudges = {};
+    for (const row of n.rows) nudges[row.key] = { on: row.enabled, ru: row.text_ru, ro: row.text_ro };
   }
+
+  // Встроенные напоминания приложения (с 2.6.7): включить/выключить и свой текст без обновления.
+  // Пустой текст — приложение пишет свой встроенный.
+  const NUDGES = [
+    { key: 'contest', title: '🏆 Конкурс недели — плашка раз в день при включении радара',
+      hint: 'Свой текст заменит «Приз: … Звоните клиенту из Яндекс Про…». Место водителя приложение допишет само.' },
+    { key: 'invite', title: '🎁 «Пригласи друга» — плашка на главной раз в сутки',
+      hint: 'Свой текст заменит «Пригласи друга: тебе +N дн. к радару…».' }
+  ];
+  let nudges = {};
   setInterval(() => refresh().catch(() => {}), 10 * 60 * 1000).unref();
 
   // Не больше 20 отчётов в час с одного адреса — падение в цикле не завалит базу.
@@ -122,11 +141,27 @@ textarea,input,select{padding:8px;font-size:15px;border:1px solid #cbd5e0;border
           ${latest ? `<option value="${latest.code}">только у кого версия старее ${escapeHtml(latest.name)}</option>` : ''}</select>
         &nbsp; Показывать: <select name="days"><option value="1">1 день</option><option value="3">3 дня</option><option value="7" selected>7 дней</option><option value="">пока не сниму</option></select></p>
         <button style="background:#2b6cb0">Отправить водителям</button></form></div>
+      <div class="card"><h2>🔔 Напоминания в приложении</h2>
+      <p style="font-size:13px;color:#4a5568">Работает с версии 2.6.7. Выключили — у водителей пропадёт после следующего запуска приложения (без обновления).
+      Пустой текст — приложение пишет свой обычный.</p>
+      ${NUDGES.map(n => { const v = nudges[n.key] || { on: true, ru: '', ro: '' }; return `
+        <form method="POST" action="/admin/messages" style="border-top:1px solid #e2e8f0;padding-top:10px;margin-top:10px">
+          <input type="hidden" name="nudge" value="${n.key}">
+          <p><b>${escapeHtml(n.title)}</b> — сейчас ${v.on ? '<span style="color:#2f855a">включено</span>' : '<span style="color:#e53e3e">выключено</span>'}</p>
+          <p style="font-size:12px;color:#718096">${escapeHtml(n.hint)}</p>
+          <p><label><input type="checkbox" name="on" value="1" ${v.on ? 'checked' : ''}> показывать</label></p>
+          <textarea name="ru" rows="2" maxlength="600" style="width:100%;box-sizing:border-box" placeholder="Текст по-русски (пусто — обычный)">${escapeHtml(v.ru)}</textarea>
+          <textarea name="ro" rows="2" maxlength="600" style="width:100%;box-sizing:border-box" placeholder="Text în română (gol — cel obișnuit)">${escapeHtml(v.ro)}</textarea>
+          <button style="background:#2b6cb0">Сохранить</button></form>`; }).join('')}</div>
       <div class="card"><h3>Отправленные</h3><table><tr><th>Когда</th><th>Текст</th><th>Кому</th><th>До</th><th></th></tr>${list || '<tr><td colspan="5">Пока нет</td></tr>'}</table></div>`, '/admin/messages'));
   });
 
   app.post('/admin/messages', async (req, res) => {
-    if (req.body.off) {
+    if (req.body.nudge && NUDGES.some(n => n.key === req.body.nudge)) {
+      await pool.query(`INSERT INTO app_nudges (key, enabled, text_ru, text_ro) VALUES ($1, $2, $3, $4)
+        ON CONFLICT (key) DO UPDATE SET enabled = $2, text_ru = $3, text_ro = $4`,
+        [req.body.nudge, req.body.on === '1', String(req.body.ru || '').trim().slice(0, 600), String(req.body.ro || '').trim().slice(0, 600)]);
+    } else if (req.body.off) {
       await pool.query('UPDATE announcements SET active = false WHERE id = $1', [parseInt(req.body.off, 10) || 0]);
     } else {
       const text = String(req.body.text || '').trim().slice(0, 600);
@@ -144,6 +179,9 @@ textarea,input,select{padding:8px;font-size:15px;border:1px solid #cbd5e0;border
 
   /** Для /api/app-config. */
   return {
-    configFields: () => current ? { announcement: { id: current.id, text: current.text, below_version: current.below_version || 0 } } : {}
+    configFields: () => ({
+      ...(current ? { announcement: { id: current.id, text: current.text, below_version: current.below_version || 0 } } : {}),
+      nudges
+    })
   };
 };
