@@ -532,6 +532,15 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
     return { start, end };
   }
 
+  // Прошлая неделя: заканчивается там, где началась текущая. Запуск меньше чем за 3 дня до её
+  // понедельника — она тоже начинается с запуска (как первая неделя 15.11–22.11).
+  function contestPrevPeriod(s, cur) {
+    const end = cur.start;
+    let start = new Date(end.getTime() - 7 * DAY);
+    if (s.from && (s.from > start || start - s.from < 3 * DAY)) start = s.from;
+    return { start, end };
+  }
+
   // «22.11.2026» — последний день недели (включительно), по Кишинёву.
   function contestLastDay(end) {
     return new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Chisinau', day: '2-digit', month: '2-digit', year: 'numeric' })
@@ -540,18 +549,18 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
 
   // Таблица недели: только номера с настоящей поездкой рядом по времени.
   // trip_reports.created — TIMESTAMP без пояса (время сервера), поэтому сравниваем через ::timestamp.
-  async function contestTop(limit, start) {
+  async function contestTop(limit, start, end = null) {
     return (await pool.query(
       `SELECT c.device_id, COUNT(*) AS n, MAX(u.nickname) AS nickname
        FROM contest_numbers c
        LEFT JOIN chat_users u ON u.device_id = c.device_id
-       WHERE c.created >= $2
+       WHERE c.created >= $2 AND ($3::timestamptz IS NULL OR c.created < $3)
          AND EXISTS (SELECT 1 FROM trip_reports t WHERE t.device_id = c.device_id
                      AND t.created BETWEEN (c.created - INTERVAL '3 hours')::timestamp
                                        AND (c.created + INTERVAL '3 hours')::timestamp)
        GROUP BY c.device_id
        ORDER BY n DESC, MIN(c.created) ASC
-       LIMIT $1`, [limit, start]
+       LIMIT $1`, [limit, start, end]
     )).rows.map(r => ({ device_id: r.device_id, n: Number(r.n), nickname: r.nickname }));
   }
 
@@ -617,18 +626,26 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
   app.get('/admin/contest', async (req, res) => {
     try {
       const s = await contestSettings();
-      const period = await contestPeriod(s);
-      const top = await contestTop(30, period.start);
+      const cur = await contestPeriod(s);
+      const prev = req.query.week === 'prev';
+      const period = prev ? contestPrevPeriod(s, cur) : cur;
+      const top = await contestTop(30, period.start, period.end);
       const raw = (await pool.query(
-        `SELECT device_id, COUNT(*) AS n FROM contest_numbers WHERE created >= $1 GROUP BY device_id ORDER BY n DESC LIMIT 30`, [period.start]
+        `SELECT device_id, COUNT(*) AS n FROM contest_numbers WHERE created >= $1 AND created < $2
+         GROUP BY device_id ORDER BY n DESC LIMIT 30`, [period.start, period.end]
       )).rows;
+      const dfmt = d => new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Chisinau', day: '2-digit', month: '2-digit' }).format(d);
+      const weekLinks = prev
+        ? `<p>Итоги прошлой недели: ${dfmt(period.start)} – ${dfmt(new Date(period.end.getTime() - 1000))}. <a href="/admin/contest">← текущая неделя</a></p>`
+        : `<p><a href="/admin/contest?week=prev">Итоги прошлой недели →</a></p>`;
       const rawBy = Object.fromEntries(raw.map(r => [r.device_id, Number(r.n)]));
       const rows = top.map((r, i) => `<tr><td>${i + 1}</td><td>${escapeHtml(r.nickname || '')}</td>
         <td>${escapeHtml(r.device_id)}</td><td><b>${r.n}</b></td><td>${rawBy[r.device_id] || 0}</td></tr>`).join('');
       res.send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
       <title>Конкурс</title><body style="font-family:sans-serif;padding:25px;background:#f0f2f5">
       ${require('./admin_nav').adminNav('/admin/contest')}
-      <h2>🏆 Конкурс недели: ${s.on ? 'идёт до ' + contestLastDay(period.end) + ' 23:59' : 'выключен'}</h2>
+      <h2>🏆 Конкурс недели: ${s.on ? 'идёт до ' + contestLastDay(cur.end) + ' 23:59' : 'выключен'}</h2>
+      ${weekLinks}
       <form method="post" action="/admin/contest" style="margin-bottom:16px">
         <input name="prize" value="${escapeHtml(s.prize)}" style="width:min(420px,90%);padding:8px">
         <button name="on" value="${s.on ? '1' : '0'}" style="padding:8px 14px">Сохранить приз</button>
