@@ -493,6 +493,15 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
     );
     CREATE INDEX IF NOT EXISTS contest_numbers_device ON contest_numbers (device_id, created);
     CREATE TABLE IF NOT EXISTS admin_kv (k VARCHAR(40) PRIMARY KEY, v TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS contest_prizes (
+      id SERIAL PRIMARY KEY,
+      week_start TIMESTAMPTZ NOT NULL,
+      device_id VARCHAR(100) NOT NULL,
+      place INT,
+      radar_days INT NOT NULL DEFAULT 0,
+      cancel_days INT NOT NULL DEFAULT 0,
+      created TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
   `).catch(err => console.error('contest table', err));
 
   async function contestSettings() {
@@ -639,8 +648,28 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
         ? `<p>Итоги прошлой недели: ${dfmt(period.start)} – ${dfmt(new Date(period.end.getTime() - 1000))}. <a href="/admin/contest">← текущая неделя</a></p>`
         : `<p><a href="/admin/contest?week=prev">Итоги прошлой недели →</a></p>`;
       const rawBy = Object.fromEntries(raw.map(r => [r.device_id, Number(r.n)]));
+      // Выданные призы за эту неделю: «радар +30, отмена +7 (23.11)».
+      const given = {};
+      if (prev) {
+        for (const g of (await pool.query(
+          `SELECT device_id, radar_days, cancel_days, created FROM contest_prizes WHERE week_start = $1 ORDER BY created`, [period.start]
+        )).rows) {
+          (given[g.device_id] = given[g.device_id] || []).push(
+            `✅ радар +${g.radar_days}, отмена +${g.cancel_days} (${dfmt(g.created)})`);
+        }
+      }
+      const prizeCell = (r, i) => !prev ? '' : `<td>${(given[r.device_id] || []).join('<br>')}
+        <form method="post" action="/admin/contest/prize" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:4px 0 0"
+          onsubmit="return confirm('Выдать приз за ${i + 1} место?')">
+          <input type="hidden" name="device_id" value="${escapeHtml(r.device_id)}">
+          <input type="hidden" name="week_start" value="${period.start.toISOString()}">
+          <input type="hidden" name="place" value="${i + 1}">
+          радар <input name="radar_days" type="number" min="0" max="365" value="0" style="width:60px;padding:4px"> дн.
+          отмена <input name="cancel_days" type="number" min="0" max="365" value="0" style="width:60px;padding:4px"> дн.
+          <button style="background:#38a169;color:#fff;border:none;padding:5px 10px;border-radius:4px;cursor:pointer;font-weight:bold">🎁 Выдать</button>
+        </form></td>`;
       const rows = top.map((r, i) => `<tr><td>${i + 1}</td><td>${escapeHtml(r.nickname || '')}</td>
-        <td>${escapeHtml(r.device_id)}</td><td><b>${r.n}</b></td><td>${rawBy[r.device_id] || 0}</td></tr>`).join('');
+        <td>${escapeHtml(r.device_id)}</td><td><b>${r.n}</b></td><td>${rawBy[r.device_id] || 0}</td>${prizeCell(r, i)}</tr>`).join('');
       res.send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
       <title>Конкурс</title><body style="font-family:sans-serif;padding:25px;background:#f0f2f5">
       ${require('./admin_nav').adminNav('/admin/contest')}
@@ -652,13 +681,57 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
         <button name="on" value="${s.on ? '0' : '1'}" style="padding:8px 14px">${s.on ? 'Выключить конкурс' : 'Включить конкурс'}</button>
       </form>
       <p>«Засчитано» — номера, рядом с которыми (±3 ч) у водителя есть поездка. «Всего» — все новые номера, пойманные радаром за неделю.
-      Если «Всего» намного больше «Засчитано» — похоже на накрутку. Приз выдаётся вручную в «Устройствах».</p>
+      Если «Всего» намного больше «Засчитано» — похоже на накрутку.
+      ${prev ? 'Приз: впишите дни радара и «Отмены» и нажмите «Выдать» — дни прибавятся к сроку (кончился — от сегодня).' : 'Призы выдаются в «Итогах прошлой недели».'}</p>
+      ${req.query.msg ? `<p style="color:#2f855a;font-weight:bold">${escapeHtml(String(req.query.msg))}</p>` : ''}
       <table border="1" cellpadding="6" style="border-collapse:collapse;background:#fff">
-      <tr><th>#</th><th>Ник</th><th>Устройство</th><th>Засчитано</th><th>Всего</th></tr>${rows || '<tr><td colspan="5">Пока никого</td></tr>'}</table>
+      <tr><th>#</th><th>Ник</th><th>Устройство</th><th>Засчитано</th><th>Всего</th>${prev ? '<th>Приз</th>' : ''}</tr>${rows || '<tr><td colspan="6">Пока никого</td></tr>'}</table>
       </body>`);
     } catch (err) {
       console.error(err);
       res.status(500).send('Ошибка');
+    }
+  });
+
+  // Выдать приз за прошлую неделю: +N дней радара и/или «Отмены», запись в contest_prizes.
+  app.post('/admin/contest/prize', require('express').urlencoded({ extended: false }), async (req, res) => {
+    const back = msg => res.redirect('/admin/contest?week=prev&msg=' + encodeURIComponent(msg));
+    const days = v => { const n = parseInt(v, 10); return n >= 0 && n <= 365 ? n : 0; };
+    const deviceId = String(req.body.device_id || '');
+    const radar = days(req.body.radar_days);
+    const cancel = days(req.body.cancel_days);
+    const weekStart = new Date(req.body.week_start);
+    if (!deviceId || isNaN(weekStart)) return back('Нет устройства');
+    if (!radar && !cancel) return back('Впишите дни радара или «Отмены»');
+    const client = await pool.connect();
+    try {
+      await contestReady;
+      await client.query('BEGIN');
+      const today = new Date().toLocaleDateString('ru-RU', { timeZone: 'Europe/Chisinau', day: '2-digit', month: '2-digit' });
+      if (radar) {
+        const r = await client.query(
+          `UPDATE devices SET expires = GREATEST(expires, NOW()) + ($1 || ' days')::INTERVAL,
+             status = CASE WHEN status = 'banned' THEN status ELSE 'active' END, type = $3
+           WHERE device_id = $2`, [String(radar), deviceId, `Приз конкурса +${radar} дн. (${today})`]);
+        if (!r.rowCount) { await client.query('ROLLBACK'); return back('Устройство не найдено'); }
+      }
+      if (cancel) {
+        const r = await client.query(
+          `UPDATE devices SET cancel_expires = GREATEST(COALESCE(cancel_expires, NOW()), NOW()) + ($1 || ' days')::INTERVAL
+           WHERE device_id = $2`, [String(cancel), deviceId]);
+        if (!r.rowCount) { await client.query('ROLLBACK'); return back('Устройство не найдено'); }
+      }
+      await client.query(
+        `INSERT INTO contest_prizes (week_start, device_id, place, radar_days, cancel_days) VALUES ($1, $2, $3, $4, $5)`,
+        [weekStart, deviceId, parseInt(req.body.place, 10) || null, radar, cancel]);
+      await client.query('COMMIT');
+      back(`Выдано: радар +${radar}, «Отмена» +${cancel} дн.`);
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      console.error(err);
+      res.status(500).send('Ошибка');
+    } finally {
+      client.release();
     }
   });
 
