@@ -51,6 +51,7 @@ async function initDB() {
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS ya_region VARCHAR(4);
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS ya_accounts INT;
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS ya_ok INT;
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS ya_err VARCHAR(40);
       -- Когда устройство впервые появилось на сервере: код друга можно ввести только в первые дни.
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS first_seen TIMESTAMP NOT NULL DEFAULT NOW();
       CREATE TABLE IF NOT EXISTS referrals (
@@ -680,9 +681,11 @@ app.post('/api/check-license', guard.limitIp('check', 600, 3600 * 1000), async (
     const num = v => { const n = parseInt(v, 10); return Number.isInteger(n) && n >= 0 && n <= 50 ? n : null; };
     await pool.query(
       `UPDATE devices SET last_seen = $1, device_info = COALESCE($2, device_info), country = COALESCE($4, country),
-         ya_region = COALESCE($5, ya_region), ya_accounts = COALESCE($6, ya_accounts), ya_ok = COALESCE($7, ya_ok)
+         ya_region = COALESCE($5, ya_region), ya_accounts = COALESCE($6, ya_accounts), ya_ok = COALESCE($7, ya_ok),
+         ya_err = CASE WHEN $7::int > 0 THEN NULL ELSE COALESCE($8, ya_err) END
        WHERE device_id = $3`,
-      [serverNow, cleanDeviceInfo(b.device_info), device_id, country, yaRegion, num(b.ya_accounts), num(b.ya_ok)]
+      [serverNow, cleanDeviceInfo(b.device_info), device_id, country, yaRegion, num(b.ya_accounts), num(b.ya_ok),
+       typeof b.ya_err === 'string' ? b.ya_err.slice(0, 40) : null]
     );
     pool.query(`INSERT INTO device_days (device_id, day) VALUES ($1, (NOW() AT TIME ZONE 'Europe/Chisinau')::date) ON CONFLICT DO NOTHING`,
       [device_id]).catch(() => {});
@@ -882,7 +885,7 @@ app.get('/admin/view-devices', async (req, res) => {
             <code style="background:#feebc8;color:#c05621;padding:2px 6px;border-radius:4px;font-size:12px;">${escapeHtml(dev.device_id)}</code>
             ${dev.country || dev.ya_accounts != null ? `<div style="font-size:12px;margin-top:3px;">${escapeHtml(flagOf(dev.country))}${dev.ya_accounts == null ? '' :
               dev.ya_ok > 0 ? ` · <span style="color:#276749;font-weight:bold;">Яндекс ✅ ${dev.ya_ok}${dev.ya_accounts > dev.ya_ok ? ' из ' + dev.ya_accounts : ''}</span>`
-              : ` · <span style="color:#c05621;font-weight:bold;">🔑 нет входа в Яндекс${dev.ya_accounts ? ' (сброшен)' : ''}</span>`}${dev.ya_region ? ' · сайт .' + escapeHtml(dev.ya_region) : ''}</div>` : ''}
+              : ` · <span style="color:#c05621;font-weight:bold;">🔑 нет входа в Яндекс${dev.ya_accounts ? ' (Яндекс не принял' + (dev.ya_err ? ': ' + escapeHtml(dev.ya_err) : '') + ')' : ''}</span>`}${dev.ya_region ? ' · сайт .' + escapeHtml(dev.ya_region) : ''}</div>` : ''}
             ${refHtml}
           </td>
           <td>${escapeHtml(formattedDate)}${paid ? `<br><span style="font-size:12px;font-weight:bold;color:#b7791f;">осталось ${Math.floor(daysLeftOf(dev))} дн.</span>` : ''}</td>
