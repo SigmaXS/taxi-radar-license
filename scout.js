@@ -223,6 +223,49 @@ module.exports = function registerScout(app, { member, escapeHtml = s => String(
     res.json({ ok: true, value });
   }));
 
+  // Общие надбавки водителей: радар после входа в Яндекс сам узнаёт надбавку на своей точке (раз в минуту)
+  // и присылает сюда. Кладём в ту же сетку, что и разведчик, — «Рядом дороже», карта и соседи берут отсюда
+  // и не тратят запросы своего аккаунта Яндекса.
+  const REPORT_MIN_MS = 20e3;
+  const reportAt = new Map(); // device → когда последний раз присылал
+  app.post('/api/surge/report', member(async (req, res, deviceId) => {
+    const { lat, lon } = req.body;
+    const v = req.body.values || {};
+    const values = { econom: v.econom ?? null, comfort: v.comfort ?? null, comfortplus: v.comfortplus ?? null, express: v.express ?? null };
+    if (!okCoord(lat, lon) || !Object.values(values).every(okSurge)) return res.status(400).json({ ok: false, code: 'bad_result' });
+    const t = now();
+    if (t - (reportAt.get(deviceId) || 0) < REPORT_MIN_MS) return res.json({ ok: true, skipped: true });
+    reportAt.set(deviceId, t);
+    if (reportAt.size > 5000) for (const [d, at] of reportAt) if (t - at > FRESH_MS) reportAt.delete(d);
+    if (km(CENTER, { lat, lon }) > radiusKm()) return res.json({ ok: true, far: true });
+    const value = single(values);
+    if (value === null) return res.json({ ok: true, skipped: true });
+    const key = cellOf(lat, lon);
+    store(key, { at: t, value, values, lat, lon });
+    // Точку только что проверили — разведчику её минуту не гонять.
+    const w = wanted.get(key); if (w) w.lease = 0;
+    urgent.delete(key);
+    res.json({ ok: true, value });
+  }));
+
+  // «Рядом дороже»: свежие проверки вокруг водителя (и разведчика, и других водителей), ближние первыми.
+  app.post('/api/surge/around', member(async (req, res) => {
+    const { lat, lon } = req.body;
+    if (!okCoord(lat, lon)) return res.status(400).json({ ok: false, code: 'bad_point' });
+    const radius = Math.min(Math.max(Number(req.body.km) || 1.5, 0.3), 5);
+    const maxAge = Math.min(Math.max((Number(req.body.max_age_s) || 300) * 1000, 60e3), FRESH_MS);
+    prune();
+    const t = now(), p = { lat, lon };
+    const points = [...results.values()]
+      .filter(r => t - r.at <= maxAge && r.value !== null)
+      .map(r => ({ r, d: km(p, r) }))
+      .filter(x => x.d <= radius)
+      .sort((a, b) => a.d - b.d)
+      .slice(0, 60)
+      .map(({ r, d }) => ({ lat: +r.lat.toFixed(5), lon: +r.lon.toFixed(5), km: +d.toFixed(2), value: r.value, values: r.values, age_s: Math.round((t - r.at) / 1000) }));
+    res.json({ ok: true, points });
+  }));
+
   // Разведчик (и проверка с его ID): очередь как есть — ничего не выдаёт и не бронирует.
   app.post('/api/scout/queue', member(async (req, res, deviceId) => {
     if (!scouts().includes(deviceId)) return res.status(403).json({ ok: false, code: 'not_scout' });

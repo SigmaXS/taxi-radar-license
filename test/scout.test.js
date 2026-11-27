@@ -166,3 +166,23 @@ test('map flag: probe queues the point urgently and answers exact after the chec
   assert.equal(again.surge, 35); assert.equal(again.exact, true);
   assert.equal((await f.call('/api/scout/tasks', {}, 'scout-1')).points.length, 0); // флажок — не место водителя
 });
+
+test('drivers share surge: report from one, around for another, no scout needed', async () => {
+  const f = fixture({ SCOUT_DEVICE_IDS: '' });
+  const rep = await f.call('/api/surge/report', { lat: 47.0100, lon: 28.8600, values: { econom: 35, comfort: 35, comfortplus: 55, express: null } }, 'driver-a');
+  assert.equal(rep.value, 35);
+  // Повтор раньше 20 с — пропускаем.
+  assert.equal((await f.call('/api/surge/report', { lat: 47.0100, lon: 28.8600, values: { econom: 55 } }, 'driver-a')).skipped, true);
+  f.tick(60e3);
+  const around = await f.call('/api/surge/around', { lat: 47.0050, lon: 28.8600, km: 1.5 }, 'driver-b');
+  assert.equal(around.points.length, 1);
+  assert.equal(around.points[0].values.econom, 35);
+  assert.ok(around.points[0].km > 0.4 && around.points[0].km < 0.7);
+  // Тот же результат видит и обычный запрос надбавки рядом.
+  assert.equal((await f.call('/api/scout/near', { lat: 47.0101, lon: 28.8601 }, 'driver-c')).surge, 35);
+  // Старше 5 минут — не отдаём.
+  f.tick(5 * 60e3);
+  assert.equal((await f.call('/api/surge/around', { lat: 47.0050, lon: 28.8600 }, 'driver-b')).points.length, 0);
+  // Мусор не принимаем.
+  assert.equal((await f.call('/api/surge/report', { lat: 47.01, lon: 28.86, values: { econom: -5 } }, 'driver-z')).status, 400);
+});
