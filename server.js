@@ -46,6 +46,11 @@ async function initDB() {
         device_id VARCHAR(100) PRIMARY KEY
       );
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS device_info VARCHAR(150);
+      -- Страна (по сети телефона) и вход в Яндекс для надбавки (с 2.6.8): сайт какой страны и сколько аккаунтов работает.
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS country VARCHAR(4);
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS ya_region VARCHAR(4);
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS ya_accounts INT;
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS ya_ok INT;
       -- Когда устройство впервые появилось на сервере: код друга можно ввести только в первые дни.
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS first_seen TIMESTAMP NOT NULL DEFAULT NOW();
       CREATE TABLE IF NOT EXISTS referrals (
@@ -668,9 +673,16 @@ app.post('/api/check-license', guard.limitIp('check', 600, 3600 * 1000), async (
     const dev = devQuery.rows[0];
 
     const serverNow = new Date();
+    // Страна и вход в Яндекс — присылает приложение с 2.6.8 (старые версии — не трогаем).
+    const b = req.body;
+    const country = /^[a-z]{2}$/i.test(b.country || '') ? String(b.country).toUpperCase() : null;
+    const yaRegion = ['md', 'kz', 'ru'].includes(b.ya_region) ? b.ya_region : null;
+    const num = v => { const n = parseInt(v, 10); return Number.isInteger(n) && n >= 0 && n <= 50 ? n : null; };
     await pool.query(
-      'UPDATE devices SET last_seen = $1, device_info = COALESCE($2, device_info) WHERE device_id = $3',
-      [serverNow, cleanDeviceInfo(req.body.device_info), device_id]
+      `UPDATE devices SET last_seen = $1, device_info = COALESCE($2, device_info), country = COALESCE($4, country),
+         ya_region = COALESCE($5, ya_region), ya_accounts = COALESCE($6, ya_accounts), ya_ok = COALESCE($7, ya_ok)
+       WHERE device_id = $3`,
+      [serverNow, cleanDeviceInfo(b.device_info), device_id, country, yaRegion, num(b.ya_accounts), num(b.ya_ok)]
     );
     pool.query(`INSERT INTO device_days (device_id, day) VALUES ($1, (NOW() AT TIME ZONE 'Europe/Chisinau')::date) ON CONFLICT DO NOTHING`,
       [device_id]).catch(() => {});
@@ -774,9 +786,27 @@ app.get('/admin/view-devices', async (req, res) => {
 
     // Поиск по ID, ключу или телефону; платные (осталось больше 7 дней) — сверху.
     const q = String(req.query.q || '').trim().toLowerCase();
+    // Страна: кнопки-фильтры (как во вкладке «Отмена»); «?» — старые версии, страну не присылают.
+    const FLAGS = { MD: '🇲🇩', KZ: '🇰🇿', RU: '🇷🇺', UA: '🇺🇦', RO: '🇷🇴', BY: '🇧🇾', UZ: '🇺🇿', KG: '🇰🇬', AM: '🇦🇲', GE: '🇬🇪', AZ: '🇦🇿' };
+    const flagOf = c => c ? (FLAGS[c] || '🌐') + ' ' + c : '❔';
+    const countryFilter = String(req.query.country || '').toUpperCase().replace(/[^A-Z?]/g, '').slice(0, 2);
+    const byCountry = new Map();
+    for (const d of devicesQuery.rows) {
+      if (new Date(d.expires).getTime() < now || d.status === 'banned') continue;
+      const c = d.country || '?';
+      const x = byCountry.get(c) || { n: 0, online: 0, ya: 0 };
+      x.n++;
+      if (now - new Date(d.last_seen).getTime() <= 5 * 60e3) x.online++;
+      if ((d.ya_ok || 0) > 0) x.ya++;
+      byCountry.set(c, x);
+    }
+    const countryChips = [...byCountry.entries()].sort((a, b) => b[1].n - a[1].n).map(([c, x]) =>
+      `<a href="/admin/view-devices?country=${encodeURIComponent(c)}" style="display:inline-block;margin:4px;padding:7px 12px;border-radius:18px;text-decoration:none;border:1px solid #bee3f8;${countryFilter === c ? 'background:#2b6cb0;color:#fff;' : 'background:#ebf8ff;color:#2b6cb0;'}">
+        ${c === '?' ? '❔ не прислали' : flagOf(c)} · ${x.n} акт. · ${x.online} онлайн · Яндекс ✅ ${x.ya}</a>`).join('');
     const daysLeftOf = d => (new Date(d.expires).getTime() - now) / 86400e3;
     const isPaid = d => d.status !== 'banned' && d.status !== 'disabled' && daysLeftOf(d) > 7;
     const shown = devicesQuery.rows
+      .filter(d => !countryFilter || (d.country || '?') === countryFilter)
       .filter(d => {
         if (!q) return true;
         const r = refByDevice.get(d.device_id);   // ещё ищем по коду друга: своему и тому, по которому человек пришёл
@@ -850,6 +880,9 @@ app.get('/admin/view-devices', async (req, res) => {
           <td>
             <div style="font-weight:600;">${dev.device_info ? escapeHtml(dev.device_info) : '<span style="color:#a0aec0;">— старая версия приложения</span>'}${verBadge}</div>
             <code style="background:#feebc8;color:#c05621;padding:2px 6px;border-radius:4px;font-size:12px;">${escapeHtml(dev.device_id)}</code>
+            ${dev.country || dev.ya_accounts != null ? `<div style="font-size:12px;margin-top:3px;">${escapeHtml(flagOf(dev.country))}${dev.ya_accounts == null ? '' :
+              dev.ya_ok > 0 ? ` · <span style="color:#276749;font-weight:bold;">Яндекс ✅ ${dev.ya_ok}${dev.ya_accounts > dev.ya_ok ? ' из ' + dev.ya_accounts : ''}</span>`
+              : ` · <span style="color:#c05621;font-weight:bold;">🔑 нет входа в Яндекс${dev.ya_accounts ? ' (сброшен)' : ''}</span>`}${dev.ya_region ? ' · сайт .' + escapeHtml(dev.ya_region) : ''}</div>` : ''}
             ${refHtml}
           </td>
           <td>${escapeHtml(formattedDate)}${paid ? `<br><span style="font-size:12px;font-weight:bold;color:#b7791f;">осталось ${Math.floor(daysLeftOf(dev))} дн.</span>` : ''}</td>
@@ -912,6 +945,7 @@ app.get('/admin/view-devices', async (req, res) => {
             <div class="stat-box"><div>🤝 По рефералке</div><div class="stat-num">${referredDevices}</div></div>
             <div class="stat-box"><div>⚠️ Старая версия</div><div class="stat-num" style="color:${outdated ? '#c53030' : '#38a169'};">${outdated}</div></div>
           </div>
+          <div style="margin:6px 0 10px;">🌍 По странам (активные подписки): ${countryChips || '—'} ${countryFilter ? '<a href="/admin/view-devices" style="margin-left:8px;">все страны</a>' : ''}</div>
           <p style="font-size:13px;color:#4a5568;">Версии у активных (последняя ${escapeHtml(latest.name)}): ${[...versionCounts.entries()].sort((a, b) => b[0].localeCompare(a[0], undefined, { numeric: true })).map(([v, n]) => `<b>${escapeHtml(v)}</b> — ${n}`).join(' · ')}.
           ${outdated ? ` Напомнить старым обновиться — <a href="/admin/messages">сообщением водителям</a> «только у кого версия старее» (видят 1.17+; 1.16 видит жёлтую плашку, если поднять MIN_VERSION_CODE).` : ''}</p>
         </div>
