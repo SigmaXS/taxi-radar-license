@@ -21,7 +21,22 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
     ALTER TABLE devices ADD COLUMN IF NOT EXISTS cancel_seen_at TIMESTAMP;
     ALTER TABLE devices ADD COLUMN IF NOT EXISTS cancel_country VARCHAR(4);
     ALTER TABLE devices ADD COLUMN IF NOT EXISTS cancel_app VARCHAR(12);
+    CREATE TABLE IF NOT EXISTS cancel_pause (id INT PRIMARY KEY DEFAULT 1, paused_at TIMESTAMP, CHECK (id = 1));
+    CREATE TABLE IF NOT EXISTS cancel_pause_log (id SERIAL PRIMARY KEY, paused_at TIMESTAMP, resumed_at TIMESTAMP, devices INT);
   `).catch(err => console.error('cancel schema error:', err));
+
+  // Пауза «Отмены» для всех: пока стоит — «Отмена» выключена и дни не идут; при снятии каждому, у кого подписка
+  // была активна на момент паузы, срок продлевается на всё время паузы.
+  let pauseCache = { at: 0, pausedAt: null };
+  async function pausedAt() {
+    if (Date.now() - pauseCache.at < 15000) return pauseCache.pausedAt;
+    try {
+      const r = await pool.query('SELECT paused_at FROM cancel_pause WHERE id = 1');
+      pauseCache = { at: Date.now(), pausedAt: r.rows[0] && r.rows[0].paused_at ? new Date(r.rows[0].paused_at) : null };
+    } catch (_) { /* таблицы ещё нет — паузы нет */ }
+    return pauseCache.pausedAt;
+  }
+  const PAUSE_MSG = '«Отмена» на паузе: Яндекс что-то поменял, чиним. Дни подписки не идут — после паузы вернём все дни.';
 
   const nowIso = d => (d ? new Date(d).toISOString() : null);
 
@@ -46,6 +61,11 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
     const d = r.rows[0];
     const now = new Date();
     const banned = !!(d && d.cancel_banned);
+    const paused = await pausedAt();
+    if (paused && !banned) {
+      return { banned: false, active: false, paused: true, paused_at: nowIso(paused), message: PAUSE_MSG,
+        expires: d ? nowIso(d.cancel_expires) : null, hours_left: 0, trial_available: false, trial_started: !!(d && d.cancel_trial_at) };
+    }
     const active = !banned && !!(d && d.cancel_expires && new Date(d.cancel_expires) > now);
     return {
       banned,
@@ -89,6 +109,7 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
     if (!isValidDeviceId(deviceId)) return res.status(400).json({ ok: false, message: 'Нет ID' });
     try {
       const cur = await readStatus(deviceId);
+      if (cur.paused) return reply(req, res, deviceId, { ok: false, active: false, paused: true, message: PAUSE_MSG });
       if (cur.banned) return reply(req, res, deviceId, { ok: false, active: false, banned: true, message: 'Устройство заблокировано' });
       if (cur.active) return reply(req, res, deviceId, { ok: true, active: true, already: true, expires: cur.expires, hours_left: cur.hours_left });
       if (!cur.trial_available) return reply(req, res, deviceId, { ok: false, active: false, message: 'Пробный день уже использован' });
@@ -181,6 +202,9 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
       )).rows;
 
       const now = new Date();
+      const pausedNow = await pausedAt();
+      const pauseLog = (await pool.query('SELECT * FROM cancel_pause_log ORDER BY id DESC LIMIT 5').catch(() => ({ rows: [] }))).rows;
+      const pausedSubs = pausedNow ? all.filter(s => !s.cancel_banned && s.cancel_expires && new Date(s.cancel_expires) > pausedNow).length : 0;
       const isActive = s => !s.cancel_banned && s.cancel_expires && new Date(s.cancel_expires) > now;
       const activeN = all.filter(isActive).length;
       const bannedN = all.filter(s => s.cancel_banned).length;
@@ -281,6 +305,19 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
           <div style="margin:6px 0 10px;">🌍 По странам: ${countryChips || '—'} ${country ? '<a href="/admin/cancel" style="margin-left:8px;">все страны</a>' : ''}</div>
           <p style="font-size:13px;color:#4a5568;">Ключи «Отмены» не подходят к радару и наоборот. Бан и дни здесь действуют только на «Отмену».</p>
         </div>
+        <div class="card" style="${pausedNow ? 'border:3px solid #dd6b20;' : ''}">
+          <h2>${pausedNow ? '⏸ «Отмена» на паузе' : '⏸ Пауза «Отмены» для всех'}</h2>
+          ${pausedNow
+            ? `<p>На паузе с <b>${fmt(pausedNow)}</b> (${Math.floor((now - pausedNow) / 3600000)} ч ${Math.floor((now - pausedNow) / 60000) % 60} мин). «Отмена» у всех выключена, дни не идут. Под паузой <b>${pausedSubs}</b> подписок.</p>
+               <form method="POST" action="/admin/cancel/resume" onsubmit="return confirm('Снять паузу? Каждому из ${pausedSubs} добавится время паузы, «Отмена» снова заработает.');">
+                 <button style="border:none;padding:10px 16px;border-radius:6px;color:#fff;font-weight:bold;cursor:pointer;background:#38a169;">▶ Снять паузу и вернуть дни</button>
+               </form>`
+            : `<p>Пауза выключает «Отмену» у всех и останавливает дни. При снятии каждому, у кого подписка была активна, срок продлевается на всё время паузы. Сейчас активных: <b>${activeN}</b>.</p>
+               <form method="POST" action="/admin/cancel/pause" onsubmit="return confirm('Поставить «Отмену» на паузу у всех ${activeN} активных?');">
+                 <button style="border:none;padding:10px 16px;border-radius:6px;color:#fff;font-weight:bold;cursor:pointer;background:#dd6b20;">⏸ Поставить на паузу</button>
+               </form>`}
+          ${pauseLog.length ? '<p style="font-size:13px;color:#4a5568;">Прошлые паузы: ' + pauseLog.map(l => `${fmt(l.paused_at)} → ${fmt(l.resumed_at)} (${l.devices} подп.)`).join('; ') + '</p>' : ''}
+        </div>
         <div class="card">
           <h2>🛠 Создать ключ</h2>
           <form method="POST" action="/admin/cancel/generate" style="display:flex;gap:8px;align-items:center;">
@@ -308,6 +345,44 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
     } catch (err) {
       console.error('admin cancel error:', err);
       res.status(500).send('Ошибка загрузки панели');
+    }
+  });
+
+  app.post('/admin/cancel/pause', async (req, res) => {
+    try {
+      await pool.query(`INSERT INTO cancel_pause (id, paused_at) VALUES (1, NOW())
+        ON CONFLICT (id) DO UPDATE SET paused_at = COALESCE(cancel_pause.paused_at, NOW())`);
+      pauseCache.at = 0;
+      return res.redirect(back('«Отмена» поставлена на паузу — у всех выключена, дни не идут'));
+    } catch (err) {
+      console.error('cancel pause error:', err);
+      return res.redirect(back('Ошибка: пауза не поставлена'));
+    }
+  });
+
+  // Снять паузу: всем, у кого подписка была активна на момент паузы, срок + время паузы. Одной транзакцией.
+  app.post('/admin/cancel/resume', async (req, res) => {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const p = await client.query('SELECT paused_at FROM cancel_pause WHERE id = 1 FOR UPDATE');
+      const at = p.rows[0] && p.rows[0].paused_at;
+      if (!at) { await client.query('ROLLBACK'); return res.redirect(back('Паузы нет')); }
+      const u = await client.query(
+        `UPDATE devices SET cancel_expires = cancel_expires + (NOW() - $1::timestamp)
+         WHERE cancel_banned = FALSE AND cancel_expires > $1::timestamp`, [at]);
+      await client.query('INSERT INTO cancel_pause_log (paused_at, resumed_at, devices) VALUES ($1, NOW(), $2)', [at, u.rowCount]);
+      await client.query('UPDATE cancel_pause SET paused_at = NULL WHERE id = 1');
+      await client.query('COMMIT');
+      pauseCache.at = 0;
+      const h = Math.round((Date.now() - new Date(at).getTime()) / 3600000 * 10) / 10;
+      return res.redirect(back(`Пауза снята: ${u.rowCount} подпискам добавлено ${h} ч`));
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      console.error('cancel resume error:', err);
+      return res.redirect(back('Ошибка: пауза не снята, дни не трогали'));
+    } finally {
+      client.release();
     }
   });
 
