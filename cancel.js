@@ -72,7 +72,8 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
       active,
       expires: d ? nowIso(d.cancel_expires) : null,
       hours_left: active ? Math.max(0, Math.round((new Date(d.cancel_expires) - now) / 3600000)) : 0,
-      trial_available: !(d && d.cancel_trial_at),
+      // Бесплатного дня «Отмены» больше нет (с 01.12.2026) — пробный период только у радара.
+      trial_available: false,
       trial_started: !!(d && d.cancel_trial_at)
     };
   }
@@ -112,7 +113,7 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
       if (cur.paused) return reply(req, res, deviceId, { ok: false, active: false, paused: true, message: PAUSE_MSG });
       if (cur.banned) return reply(req, res, deviceId, { ok: false, active: false, banned: true, message: 'Устройство заблокировано' });
       if (cur.active) return reply(req, res, deviceId, { ok: true, active: true, already: true, expires: cur.expires, hours_left: cur.hours_left });
-      if (!cur.trial_available) return reply(req, res, deviceId, { ok: false, active: false, message: 'Пробный день уже использован' });
+      if (!cur.trial_available) return reply(req, res, deviceId, { ok: false, active: false, message: 'Бесплатного дня у «Отмены» нет — активируйте ключ' });
       if (guard.tooMany('ctrialnew:' + guard.clientIp(req), parseInt(process.env.TRIAL_PER_IP_DAY || '30', 10), 24 * 3600 * 1000)) {
         return reply(req, res, deviceId, { ok: false, active: false, message: 'С этого подключения уже много новых устройств. Напишите нам.' });
       }
