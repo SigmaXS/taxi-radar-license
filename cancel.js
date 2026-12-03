@@ -22,6 +22,8 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
     ALTER TABLE devices ADD COLUMN IF NOT EXISTS cancel_country VARCHAR(4);
     ALTER TABLE devices ADD COLUMN IF NOT EXISTS cancel_app VARCHAR(12);
     CREATE TABLE IF NOT EXISTS cancel_pause (id INT PRIMARY KEY DEFAULT 1, paused_at TIMESTAMP, CHECK (id = 1));
+    CREATE TABLE IF NOT EXISTS cancel_installs (device_id VARCHAR(100) PRIMARY KEY, device_info VARCHAR(150),
+      country VARCHAR(4), app VARCHAR(12), first_seen TIMESTAMP DEFAULT NOW(), last_seen TIMESTAMP DEFAULT NOW());
     CREATE TABLE IF NOT EXISTS cancel_pause_log (id SERIAL PRIMARY KEY, paused_at TIMESTAMP, resumed_at TIMESTAMP, devices INT);
   `).catch(err => console.error('cancel schema error:', err));
   // Отдельно: таблицу referrals создаёт server.js.
@@ -91,6 +93,13 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
       // и без нашей новой отметки, так что видны и те, кто ещё не обновился.
       pool.query('UPDATE devices SET cancel_seen_at = NOW(), cancel_country = COALESCE($2, cancel_country), cancel_app = COALESCE($3, cancel_app) WHERE device_id = $1',
         [deviceId, countryOf(req.body), appOf(req.body)]).catch(() => {});
+      // Телефон без ключа в devices нет — запоминаем отдельно, чтобы в админке найти его по ID и выдать дни.
+      const info = typeof req.body.device_info === 'string' ? req.body.device_info.slice(0, 150) : null;
+      pool.query(
+        `INSERT INTO cancel_installs (device_id, device_info, country, app) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (device_id) DO UPDATE SET last_seen = NOW(), device_info = COALESCE($2, cancel_installs.device_info),
+           country = COALESCE($3, cancel_installs.country), app = COALESCE($4, cancel_installs.app)`,
+        [deviceId, info, countryOf(req.body), appOf(req.body)]).catch(() => {});
       let ping;
       if (req.body.running === true) {
         // runs — сколько раз скрипт сработал на этом телефоне (только растёт).
@@ -240,6 +249,28 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
       }
       subs = subs.slice(0, 500);
 
+      // Установили «Отмену», но подписки ещё не было — их нет в списке выше.
+      const known = new Set(all.map(s => s.device_id));
+      let fresh = (await pool.query('SELECT * FROM cancel_installs ORDER BY last_seen DESC LIMIT 1000').catch(() => ({ rows: [] }))).rows
+        .filter(s => !known.has(s.device_id));
+      if (q) {
+        const ql = q.toLowerCase();
+        fresh = fresh.filter(s => [s.device_id, s.device_info].some(v => String(v || '').toLowerCase().includes(ql)));
+      }
+      const freshN = fresh.length;
+      fresh = fresh.slice(0, q ? 50 : 20);
+      const grantForm = (id, compact) => `
+        <form method="POST" action="/admin/cancel/grant" style="display:flex;gap:6px;align-items:center;margin:0;flex-wrap:wrap;">
+          ${id ? `<input type="hidden" name="device_id" value="${escapeHtml(id)}">`
+               : '<input name="device_id" placeholder="ID устройства (из «Отмены Pro»)" required style="flex:1;min-width:220px;padding:10px;font-size:15px;border:2px solid #9ae6b4;border-radius:8px;">'}
+          <input type="number" name="days" min="1" max="3650" placeholder="дней" required style="width:${compact ? 60 : 80}px;padding:${compact ? 5 : 10}px;">
+          <button ${btn('#38a169', compact ? '' : 'padding:10px 16px;font-size:15px;')}>+ Выдать</button>
+        </form>`;
+      const freshRows = fresh.map(s => `
+        <tr><td>📲 Без подписки</td><td>${escapeHtml(s.device_info || '—')}<br><span style="font-size:12px;color:#718096;">${escapeHtml(s.device_id)}</span></td>
+            <td>${s.country ? escapeHtml(flag(s.country.toUpperCase()) || s.country) : '—'}${s.app === 'cancel' ? '<br>«Отмена Pro»' : ''}</td>
+            <td>был ${fmt(s.last_seen)}</td><td>${grantForm(s.device_id, true)}</td></tr>`).join('');
+
       const freeKeys = keys.map(k => `
         <div style="background:#f7fafc;padding:8px 12px;margin:5px 0;border-radius:6px;display:flex;justify-content:space-between;align-items:center;border:1px solid #e2e8f0;">
           <div><strong style="color:#2b6cb0;">${escapeHtml(k.key_code)}</strong> <span style="font-size:12px;color:#718096;">(${escapeHtml(k.type || '')}, создан ${fmt(k.created)})</span></div>
@@ -333,6 +364,11 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
           <h3 style="margin-top:20px;font-size:16px;">Свободные ключи (${keys.length}):</h3>
           <div style="max-height:200px;overflow-y:auto;">${freeKeys || '<p style="color:#718096;">Нет свободных ключей</p>'}</div>
         </div>
+        <div class="card" style="border:2px solid #9ae6b4;">
+          <h2>🎁 Выдать дни «Отмены» по ID</h2>
+          <p style="font-size:13px;color:#4a5568;">Водитель присылает ID из «Отмены Pro» (Профиль). Подходит и телефон, где ключа ещё не было.</p>
+          ${grantForm(null, false)}
+        </div>
         <div class="card">
           <h2>🔑 Устройства «Отмены»</h2>
           <form method="GET" action="/admin/cancel" style="display:flex;gap:8px;margin:6px 0 4px;">
@@ -345,6 +381,11 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
           <table>
             <thead><tr><th>Статус</th><th>Ключ</th><th>Телефон / ID</th><th>Истекает</th><th>Действие</th></tr></thead>
             <tbody>${rows || '<tr><td colspan="5" align="center">Нет устройств</td></tr>'}</tbody>
+          </table>
+          <h3 style="margin-top:20px;font-size:16px;">📲 Установили «Отмену», подписки не было (${freshN})${q ? '' : ' — последние 20'}</h3>
+          <table>
+            <thead><tr><th>Статус</th><th>Телефон / ID</th><th>Страна</th><th>Последний раз</th><th>Дни</th></tr></thead>
+            <tbody>${freshRows || '<tr><td colspan="5" align="center">Нет</td></tr>'}</tbody>
           </table>
         </div>
       </body></html>`);
@@ -415,6 +456,30 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
       console.error('cancel delete error:', err);
     }
     res.redirect('/admin/cancel');
+  });
+
+  // Выдать дни «Отмены» по ID — и телефону, у которого ещё не было ключа (строки в devices нет).
+  app.post('/admin/cancel/grant', async (req, res) => {
+    const deviceId = String((req.body && req.body.device_id) || '').trim();
+    const days = parseInt(req.body && req.body.days, 10);
+    if (!isValidDeviceId(deviceId)) return res.redirect(back('Неверный ID устройства'));
+    if (!(days >= 1 && days <= 3650)) return res.redirect(back('Введите число дней от 1 до 3650'));
+    try {
+      const seen = await pool.query('SELECT device_info FROM cancel_installs WHERE device_id = $1', [deviceId]).catch(() => ({ rows: [] }));
+      const exists = (await pool.query('SELECT 1 FROM devices WHERE device_id = $1', [deviceId])).rows.length > 0;
+      if (!exists && !seen.rows.length) return res.redirect(back('Такой ID ещё не заходил в «Отмену» — пусть откроет приложение с интернетом и попробуйте снова'));
+      const r = await pool.query(
+        `INSERT INTO devices (device_id, cancel_expires, last_seen, status, type, device_info)
+         VALUES ($1, NOW() + ($2 || ' days')::INTERVAL, NOW(), 'active', 'Отмена', $3)
+         ON CONFLICT (device_id) DO UPDATE
+         SET cancel_expires = GREATEST(COALESCE(devices.cancel_expires, NOW()), NOW()) + ($2 || ' days')::INTERVAL
+         RETURNING cancel_expires`,
+        [deviceId, String(days), seen.rows.length ? seen.rows[0].device_info : null]);
+      return res.redirect(back(`Выдано +${days} дн. «Отмены» → ${deviceId} (до ${fmt(r.rows[0].cancel_expires)})`));
+    } catch (err) {
+      console.error('cancel grant error:', err);
+      return res.redirect(back('Ошибка базы данных'));
+    }
   });
 
   // Действия над устройством: дни, отключение, бан, сброс. Радарную подписку не трогаем.
