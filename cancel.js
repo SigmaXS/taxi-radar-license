@@ -24,6 +24,9 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
     CREATE TABLE IF NOT EXISTS cancel_pause (id INT PRIMARY KEY DEFAULT 1, paused_at TIMESTAMP, CHECK (id = 1));
     CREATE TABLE IF NOT EXISTS cancel_pause_log (id SERIAL PRIMARY KEY, paused_at TIMESTAMP, resumed_at TIMESTAMP, devices INT);
   `).catch(err => console.error('cancel schema error:', err));
+  // Отдельно: таблицу referrals создаёт server.js.
+  pool.query('ALTER TABLE referrals ADD COLUMN IF NOT EXISTS cancel_purchase_rewarded BOOLEAN NOT NULL DEFAULT false')
+    .catch(err => console.error('cancel referral schema error:', err.message));
 
   // Пауза «Отмены» для всех: пока стоит — «Отмена» выключена и дни не идут; при снятии каждому, у кого подписка
   // была активна на момент паузы, срок продлевается на всё время паузы.
@@ -174,6 +177,8 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
          SET cancel_key = $2, cancel_expires = $3, last_seen = NOW()`,
         [deviceId, key, expires, k.type || 'Отмена']
       );
+      // Друг купил «Отмену» (ключ от суток) — пригласившему +N дней «Отмены», один раз за друга.
+      if (hours >= 24) await rewardCancelReferrer(pool, deviceId).catch(e => console.error('cancel referral error:', e.message));
       reply(req, res, deviceId, { ok: true, active: true, expires: expires.toISOString(), hours_left: Math.round(hours), type: k.type || '' });
     } catch (err) {
       console.error('cancel activate error:', err);
@@ -448,3 +453,41 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
     res.redirect('/admin/cancel');
   });
 };
+
+/** Дней «Отмены» пригласившему, когда друг купит «Отмену» (CANCEL_REFERRAL_PURCHASE_DAYS, по умолчанию 3). */
+function cancelReferralPurchaseDays() {
+  const n = parseInt(process.env.CANCEL_REFERRAL_PURCHASE_DAYS || '3', 10);
+  return Number.isFinite(n) && n >= 0 ? n : 3;
+}
+
+/**
+ * Друг (deviceId) купил «Отмену»: пригласившему +N дней «Отмены», один раз за друга.
+ * Срабатывает и когда код друга введён уже после покупки (см. /api/referral/apply).
+ */
+async function rewardCancelReferrer(pool, deviceId) {
+  const days = cancelReferralPurchaseDays();
+  if (!(days > 0)) return false;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const claimed = await client.query(
+      `UPDATE referrals SET cancel_purchase_rewarded = true
+        WHERE device_id = $1 AND referred_by IS NOT NULL AND NOT cancel_purchase_rewarded RETURNING referred_by`, [deviceId]);
+    if (!claimed.rows.length) { await client.query('ROLLBACK'); return false; }
+    const up = await client.query(
+      `UPDATE devices d SET cancel_expires = GREATEST(COALESCE(d.cancel_expires, NOW()), NOW()) + ($2 || ' days')::INTERVAL
+         FROM referrals r WHERE r.code = $1 AND d.device_id = r.device_id AND d.cancel_banned = FALSE AND d.status <> 'banned'
+       RETURNING d.device_id`, [claimed.rows[0].referred_by, String(days)]);
+    if (!up.rows.length) { await client.query('ROLLBACK'); return false; }
+    await client.query('COMMIT');
+    return true;
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+module.exports.rewardCancelReferrer = rewardCancelReferrer;
+module.exports.cancelReferralPurchaseDays = cancelReferralPurchaseDays;

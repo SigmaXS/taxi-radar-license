@@ -474,7 +474,8 @@ app.post('/api/referral/me', async (req, res) => {
       check_days: referralCheckDays(),
       bonus_days: referralBonusDays(),
       install_days: referralInstallDays(),
-      cancel_days: 0 // «Отмена» за друга не начисляется
+      cancel_days: 0, // за код друга «Отмена» не начисляется
+      cancel_purchase_days: require('./cancel').cancelReferralPurchaseDays() // друг купил «Отмену» — пригласившему столько дней «Отмены»
     });
   } catch (err) {
     console.error(err);
@@ -529,6 +530,17 @@ app.post('/api/referral/apply', async (req, res) => {
       [cleanCode, device_id]
     );
     if (updated.rows.length === 0) return res.json({ ok: false, message: "Код друга уже введён" });
+    // «Отмена Pro»: дней радара за код не даём — только +N дней «Отмены», когда друг купит «Отмену»
+    // (если уже купил — начисляем сейчас).
+    if (req.body.app === 'cancel') {
+      const cancelMod = require('./cancel');
+      const paid = await pool.query("SELECT 1 FROM devices WHERE device_id = $1 AND cancel_key IS NOT NULL AND cancel_expires > NOW()", [device_id]);
+      const now = paid.rows.length ? await cancelMod.rewardCancelReferrer(pool, device_id).catch(e => { console.error('cancel referral error:', e.message); return false; }) : false;
+      const n = cancelMod.cancelReferralPurchaseDays();
+      return res.json({ ok: true, rewarded: now, message: now
+        ? `Код принят! Другу начислено +${n} дн. «Отмены».`
+        : `Код принят! Когда купите «Отмену», другу начислится +${n} дн.` });
+    }
     // Другу (пригласившему) — +N дней сразу, покупать ключ не обязательно.
     const now = await rewardReferrer(device_id, false).catch(e => { console.error('Referral reward error:', e); return false; });
     return res.json({ ok: true, rewarded: now, message: now
