@@ -210,6 +210,9 @@ function sendLicense(req, res, kind, deviceId, body) {
 
 app.use('/admin', requireAdmin);
 
+// КишСпин использует тот же вход, но отдельную базу активаций.
+require('./kishspin')(app, pool, { adminNav: require('./admin_nav').adminNav });
+
 // Обновление прямо из приложения (APK в базе, загрузка на /admin/apk).
 const updates = require('./updates');
 updates.setup(app, pool);

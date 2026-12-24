@@ -2,6 +2,7 @@
 // чтобы переключаться одним нажатием, а не искать маленькие ссылки.
 const TABS = [
   ['/admin/view-devices', '📱 Устройства'],
+  ['/admin/kishspin', '🍇 КишСпин'],
   ['/admin/payments', '💰 Заявки MIA'],
   ['/admin/ledger', '🧾 Журнал оплат'],
   ['/admin/trips', '🚕 Поездки'],
