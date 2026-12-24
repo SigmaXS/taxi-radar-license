@@ -13,7 +13,7 @@ const origin = 'https://' + host;
 const base = '/admin/kishspin';
 const token = 'c'.repeat(64);
 const digest = value => createHash('sha256').update(value).digest('hex');
-const issued = { code: 'ABCDEF23456', valid_hours: 24, redeem_before: 1900086400 };
+const issued = { code: 'ABCDEF23456', valid_hours: 24, redeem_before: 1900000000 + 7 * 86400 };
 const id = digest(issued.code);
 const device = '0123456789abcdef'.repeat(4);
 const active = { id, created: 1899999900, start: 1899999950, device, hint: 'XY29', batchNumber: 10 };
@@ -74,7 +74,7 @@ function fixture({ upstream, failHint = false } = {}) {
   };
   async function fetchImpl(url, init) {
     calls.push({ url: new URL(url), ...init });
-    if (upstream) return upstream();
+    if (upstream) return upstream(init);
     return { ok: true, json: async () => init.method === 'POST' ? issued : list };
   }
   app.use(express.json({ limit: '10kb' }));
@@ -111,6 +111,20 @@ test('the page and fingerprint never disclose the bearer, parallel first request
   assert.deepEqual(calls, []);
 });
 
+test('page keeps per-request CSP nonce, one-day default, presets and bounded manual input', async () => {
+  const { call } = fixture();
+  const nonces = new Set();
+  for (const response of [await call(''), await call('')]) {
+    const nonce = response.headers['content-security-policy'].match(/script-src 'nonce-([^']+)'/)[1];
+    nonces.add(nonce);
+    assert.ok(response.text.includes('<script nonce="' + nonce + '">'));
+    assert.match(response.text, /id="days"[^>]*min="1" max="365" step="1" required value="1"/);
+    assert.deepEqual([...response.text.matchAll(/data-days="(\d+)"/g)].map(m => Number(m[1])), [1, 7, 30]);
+    assert.doesNotMatch(response.text, /\.innerHTML|\.outerHTML|insertAdjacentHTML/);
+  }
+  assert.equal(nonces.size, 2);
+});
+
 test('missing header, foreign origin and non-JSON writes fail before any side effect', async () => {
   const { call, calls, sql } = fixture();
   for (const path of ['/data', '/label', '/issue']) {
@@ -128,16 +142,34 @@ test('list exposes a 12-character device prefix and supports unbound codes', asy
   const { call, calls } = fixture();
   const result = await call('/data');
   assert.equal(result.status, 200);
+  const legacy = { days: 1, model: null, android_version: null, label: '' };
   assert.deepEqual(result.json, { now: list.now, codes: [
-    { ...active, device: device.slice(0, 12), label: '' }, { ...unused, label: '' }
+    { ...active, ...legacy, device: device.slice(0, 12) }, { ...unused, ...legacy }
   ] });
   assert.match(result.headers['cache-control'], /no-store/);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].method, 'GET');
+  assert.equal(calls[0].body, undefined);
   assert.equal(calls[0].url.pathname, '/admin/kishspin/list');
   assert.equal(calls[0].headers.Authorization, 'Bearer ' + token);
   assert.equal(calls[0].redirect, 'error');
   assert.ok(!calls[0].url.href.includes(token));
+});
+
+test('list preserves independent terms and exposes device metadata only for bound keys', async () => {
+  const rows = [
+    { ...active, days: 30, model: '  Pixel\n8 ', android_version: '15', android_id: 'private' },
+    { ...unused, days: 365, model: 'ignored', android_version: 'ignored' }
+  ];
+  const { call } = fixture({ upstream: () => ({ ok: true, json: async () => ({ ...list, codes: rows }) }) });
+  const result = await call('/data');
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.json.codes, [
+    { ...active, days: 30, label: '', device: device.slice(0, 12), model: 'Pixel 8', android_version: '15' },
+    { ...unused, days: 365, label: '', model: null, android_version: null }
+  ]);
+  assert.ok(!result.text.includes(device));
+  assert.ok(!result.text.includes('private'));
 });
 
 test('issue returns one 24-hour code, labels preserve its display suffix without storing the code', async () => {
@@ -148,6 +180,7 @@ test('issue returns one 24-hour code, labels preserve its display suffix without
   assert.equal(calls.length, 1);
   assert.equal(calls[0].method, 'POST');
   assert.equal(calls[0].url.pathname, '/admin/kishspin/issue');
+  assert.deepEqual(JSON.parse(calls[0].body), { days: 1 });
   assert.equal(calls[0].headers.Authorization, 'Bearer ' + token);
   assert.equal(calls[0].redirect, 'error');
   const label = 'Я'.repeat(64);
@@ -158,6 +191,42 @@ test('issue returns one 24-hour code, labels preserve its display suffix without
   assert.equal(data.json.codes[0].label, label);
   assert.equal(data.json.codes[0].hint, '3456');
   assert.ok(!data.text.includes(issued.code));
+});
+
+test('manual and preset terms are sent as JSON and confirmed in hours, first use remains seven days', async () => {
+  for (const days of [30, 1, 7, 42, 365]) {
+    const { call, calls } = fixture({ upstream: init => ({
+      ok: true, json: async () => ({ ...issued, valid_hours: JSON.parse(init.body).days * 24 })
+    }) });
+    const result = await call('/issue', { body: { days } });
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.json, { ...issued, valid_hours: days * 24 });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].headers['Content-Type'], 'application/json');
+    assert.deepEqual(JSON.parse(calls[0].body), { days });
+    assert.equal(calls[0].headers.Authorization, 'Bearer ' + token);
+    assert.equal(calls[0].redirect, 'error');
+    assert.ok(calls[0].signal instanceof AbortSignal);
+  }
+});
+
+test('invalid terms are rejected before storage or issuance, without type coercion', async () => {
+  const { call, calls, sql } = fixture();
+  const values = [0, -1, 366, 1.5, 1e20, '30', '1', null, true, [], {}];
+  for (const body of [...values.map(days => ({ days })), [], { day: 30 }, { days: 7, extra: 1 }]) {
+    assert.equal((await call('/issue', { body })).status, 400);
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(sql, []);
+});
+
+test('a stale one-day response never confirms a requested 30-day term and is not retried', async () => {
+  const { call, calls, labels } = fixture();
+  const reply = await call('/issue', { body: { days: 30 } });
+  assert.equal(reply.status, 502);
+  assert.ok(!reply.text.includes(issued.code));
+  assert.equal(calls.length, 1);
+  assert.equal(labels.size, 0);
 });
 
 test('a label can be the first request on a fresh installation', async () => {
@@ -195,7 +264,9 @@ test('a local hint failure does not cause duplicate issuance', async () => {
 test('invalid or unavailable upstream responses fail without retry or leaked details', async () => {
   for (const [path, reply] of [
     ['/data', { ...list, codes: [{ ...active, device: null }] }],
+    ...[null, '30', 0, 366, 1.5].map(days => ['/data', { ...list, codes: [{ ...active, days }] }]),
     ['/issue', { ...issued, code: 'SHORT' }], ['/issue', { ...issued, valid_hours: 48 }],
+    ['/issue', { ...issued, valid_hours: '24' }], ['/issue', { ...issued, redeem_before: 1e15 }],
     ['/issue', { ...issued, redeem_before: null }], ['/issue', null]
   ]) {
     const { call, calls, labels } = fixture({ upstream() {

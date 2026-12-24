@@ -28,6 +28,12 @@ input{font-size:16px;min-width:0;width:100%}
 .row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .blue,.green{background:#2b6cb0;border-color:transparent;color:white}
 .green{background:#23794e}
+#duration{display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin-top:14px}
+#duration label{font-weight:bold}
+#days{width:90px}
+#presets{display:flex;gap:6px}
+#presets [aria-pressed=true]{background:#ebf8ff;border-color:#2b6cb0;box-shadow:inset 0 0 0 1px #2b6cb0}
+#issue{margin-left:auto}
 .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:16px 0 10px}
 .stats button{display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap;background:#f8fafc;border-color:#e2e8f0;color:#4a5568;text-align:left;font-weight:normal}
 .stats [aria-pressed=true]{background:#ebf8ff;color:#1a4d82;border-color:#2b6cb0;box-shadow:inset 0 0 0 1px #2b6cb0}
@@ -44,7 +50,8 @@ th,td{padding:11px 9px}th{background:#2b6cb0;color:white}
 th:first-child{border-radius:7px 0 0 0}th:last-child{border-radius:0 7px 0 0}
 td{border-bottom:1px solid #e2e8f0;vertical-align:middle}
 td small{font-size:13px}
-td:nth-child(2){width:24%;overflow-wrap:anywhere}
+td:nth-child(2),td:nth-child(3){width:20%;overflow-wrap:anywhere}
+td:nth-child(3) b{display:block}
 .edit{text-align:left;font-size:14px;max-width:100%;padding:5px 0;border:0;overflow-wrap:anywhere}
 .edit small{color:#2b6cb0;font-weight:normal}
 code{font:15px monospace;color:#884710;user-select:all}
@@ -66,13 +73,14 @@ code{font:15px monospace;color:#884710;user-select:all}
  table,tbody,tr,td{display:block}
  thead{display:none}
  tr{padding:10px 0;border-top:2px solid #e2e8f0}
- td,td:nth-child(2){width:100%;display:grid;grid-template-columns:36% minmax(0,1fr);align-items:center;gap:6px;border:0;padding:5px 0}
+ td,td:nth-child(2),td:nth-child(3){width:100%;display:grid;grid-template-columns:36% minmax(0,1fr);align-items:center;gap:6px;border:0;padding:5px 0}
  td:before{content:attr(data-title);color:#4a5568}
  td>*{justify-self:start}
  #value{max-width:none}
  #search{flex-basis:100%}
 }
-@media(max-width:470px){#issue{width:100%}.row{gap:8px}}
+@media(max-width:720px){#issue{margin-left:0}#duration{justify-content:space-between}}
+@media(max-width:540px){#issue,#presets{width:100%}#presets button{flex:1;padding:8px 4px}.row{gap:8px}}
 </style>
 </head>
 <body>
@@ -82,8 +90,17 @@ code{font:15px monospace;color:#884710;user-select:all}
 </nav>
 <main>
 <section class="card">
- <div class="row">
-  <div><h1>🍇 КишСпин</h1><p>Ключ можно активировать за 7 дней. Доступ действует 24 часа с момента активации.</p></div>
+ <h1>🍇 КишСпин</h1>
+ <p>На первый ввод ключа есть 7 суток. Срок доступа отсчитывается с момента активации.</p>
+ <div id="duration">
+  <label for="days">Срок в сутках</label>
+  <input id="days" type="number" inputmode="numeric" min="1" max="365" step="1" required value="1" aria-describedby="range" autocomplete="off">
+  <small id="range">от 1 до 365</small>
+  <div id="presets" role="group" aria-label="Быстрый выбор срока">
+   <button data-days="1" aria-pressed="true">1 день</button>
+   <button data-days="7" aria-pressed="false">7 дней</button>
+   <button data-days="30" aria-pressed="false">30 дней</button>
+  </div>
   <button class="green" id="issue">＋ Создать ключ</button>
  </div>
  <p id="issueError" role="alert"></p>
@@ -97,12 +114,12 @@ code{font:15px monospace;color:#884710;user-select:all}
   <button data-state="active" aria-pressed="false">Активные <strong>—</strong></button>
   <button data-state="expired" aria-pressed="false">Истекли <strong>—</strong></button>
  </div>
- <p>КишСпин 0.4.3 не передаёт модель телефона и имя владельца. Для привязки показаны первые 12 символов отпечатка устройства. Имя или заметку можно добавить вручную.</p>
+ <p>Модель телефона и версия Android появятся после проверки из КишСпина 0.5. Старые версии их не передают. ID показывает первые 12 символов отпечатка устройства. Имя или заметку можно добавить вручную.</p>
 </section>
 <section class="card">
  <div class="row"><h2>Ключи и устройства</h2><small id="updated">Загрузка…</small></div>
  <div id="tools" class="row">
-  <input type="search" id="search" autocomplete="off" spellcheck="false" aria-label="Поиск по ключу, метке или устройству" placeholder="Ключ, последние 4 символа, метка или устройство">
+  <input type="search" id="search" autocomplete="off" spellcheck="false" aria-label="Поиск по ключу, метке, модели или ID" placeholder="Ключ, последние 4 символа, метка, модель или ID">
   <button id="reset">Сбросить</button><button id="reload" class="blue">Обновить</button>
  </div>
  <p class="space" id="count" aria-live="polite"></p>
@@ -131,6 +148,11 @@ code{font:15px monospace;color:#884710;user-select:all}
 function client() {
   const $ = id => document.getElementById(id);
   const filters = [...document.querySelectorAll('[data-state]')];
+  const presets = [...document.querySelectorAll('[data-days]')];
+  const validDays = days => Number.isInteger(days) && days >= 1 && days <= 365;
+  const validTime = t => Number.isSafeInteger(t) && t > 0 && t <= 253402300799;
+  const duration = days => days + ' ' + (days % 10 === 1 && days % 100 !== 11 ? 'день'
+    : [2, 3, 4].includes(days % 10) && ![12, 13, 14].includes(days % 100) ? 'дня' : 'дней');
   const dateFormat = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'medium' });
   const date = t => dateFormat.format(new Date(t * 1000));
   const names = { active: 'Активен', new: 'Свободен', expired: 'Истёк' };
@@ -177,7 +199,7 @@ function client() {
       counts[key]++;
       if (row.end > at) nextChange = Math.min(nextChange, row.end);
       if (state !== 'all' && state !== key) continue;
-      if (query && row.id !== hash && ![row.label, row.device, row.hint, title(row)]
+      if (query && row.id !== hash && ![row.label, row.device, row.model, row.hint, title(row)]
         .some(s => String(s || '').toUpperCase().includes(query))) continue;
       const tr = document.createElement('tr');
       function cell(label, content) {
@@ -201,11 +223,15 @@ function client() {
       };
       info.append(edit);
       cell('Ключ', info);
-      cell('Устройство', el('code', row.device || '—'));
+      const phone = el('div', '');
+      if (row.model) phone.append(el('b', row.model));
+      if (row.android_version) phone.append(el('small', 'Android ' + row.android_version));
+      phone.append(el('code', row.device || '—'));
+      cell('Модель / ID', phone);
       cell('Выдан', date(row.created));
       cell('Активирован', row.start == null ? '—' : date(row.start));
       const detail = el('div', '');
-      detail.append(el('small', row.start == null ? 'Активировать до' : 'Доступ до'), date(row.end));
+      detail.append(el('b', duration(row.days)), el('small', row.start == null ? 'Активировать до' : 'Доступ до'), date(row.end));
       if (key !== 'expired') {
         const time = el('strong', '');
         detail.append(document.createElement('br'), time);
@@ -231,12 +257,18 @@ function client() {
     try {
       const result = await api('data');
       if (n !== request) return;
-      if (!Array.isArray(result.codes) || !Number.isFinite(Number(result.now))) throw Error('Некорректные данные сервера.');
-      serverTime = Number(result.now);
+      if (!Array.isArray(result.codes) || !validTime(result.now)) throw Error('Некорректные данные сервера.');
+      const updated = result.codes.map(row => {
+        const days = row.days === undefined ? 1 : row.days;
+        if (!validDays(days) || !validTime(row.created) || (row.start !== null && !validTime(row.start))) {
+          throw Error('Не удалось проверить срок ключа. Обновите список.');
+        }
+        const end = row.start === null ? row.created + 7 * 86400 : row.start + days * 86400;
+        return { ...row, days, end };
+      }).sort((a, b) => b.created - a.created);
+      serverTime = result.now;
       fetchedAt = performance.now();
-      records = result.codes.map(row => ({
-        ...row, end: row.start == null ? Number(row.created) + 604800 : Number(row.start) + 86400
-      })).sort((a, b) => b.created - a.created);
+      records = updated;
       $('updated').textContent = 'Обновлено ' + date(serverTime) + ' · раз в минуту';
       $('loadError').textContent = '';
       render();
@@ -289,21 +321,46 @@ function client() {
     } catch (error) { $('editError').textContent = error.message; }
     finally { $('save').disabled = $('cancel').disabled = false; }
   };
+  function updateDays() {
+    const days = $('days').valueAsNumber;
+    for (const button of presets) button.setAttribute('aria-pressed', String(Number(button.dataset.days) === days));
+    $('days').removeAttribute('aria-invalid');
+    $('issueError').textContent = '';
+  }
+  $('days').oninput = updateDays;
+  for (const button of presets) button.onclick = () => {
+    $('days').value = button.dataset.days;
+    updateDays();
+  };
+  function lockIssue(locked) {
+    for (const control of [$('issue'), $('days'), ...presets]) control.disabled = locked;
+  }
   $('issue').onclick = async () => {
     if ($('issue').disabled) return;
-    $('issue').disabled = true;
+    const days = $('days').valueAsNumber;
+    if (!validDays(days) || !/^[0-9]+$/.test($('days').value)) {
+      $('days').setAttribute('aria-invalid', 'true');
+      $('issueError').textContent = 'Укажите целое число суток от 1 до 365.';
+      $('days').focus();
+      return;
+    }
+    lockIssue(true);
     $('issueError').textContent = '';
     try {
-      const result = await api('issue', {});
-      if (!result.code) throw Error('Ключ не получен. Сначала обновите список.');
+      const result = await api('issue', { days });
+      if (typeof result.code !== 'string' || !/^[A-Z2-9]{11}$/.test(result.code) ||
+          result.valid_hours !== days * 24 || !validTime(result.redeem_before)) {
+        throw Error('Срок или ключ не подтверждён. Проверьте список перед повторной попыткой.');
+      }
       $('value').value = result.code;
       $('output').hidden = false;
       $('copy').textContent = 'Скопировать';
-      $('issued').textContent = 'Сохраните ключ сейчас. Он показан один раз. Активировать до ' + date(result.redeem_before) + '.';
+      $('issued').textContent = 'Сохраните ключ сейчас. Он показан один раз. Срок доступа — ' +
+        duration(days) + '. Активировать до ' + date(result.redeem_before) + '.';
       load();
     } catch (error) {
       $('issueError').textContent = error.message;
-      $('issue').disabled = false;
+      lockIssue(false);
     }
   };
   $('copy').onclick = async () => {
@@ -320,7 +377,7 @@ function client() {
   $('hide').onclick = () => {
     $('value').value = '';
     $('output').hidden = true;
-    $('issue').disabled = false;
+    lockIssue(false);
   };
   window.addEventListener('pagehide', () => { $('hide').click(); $('reset').click(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });

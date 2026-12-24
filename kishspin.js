@@ -7,7 +7,11 @@ const base = '/admin/kishspin';
 const api = 'https://activation-production-0604b333.up.railway.app/admin/kishspin/';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const isDigest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
-const isTime = value => Number.isSafeInteger(value) && value > 0;
+const isTime = value => Number.isSafeInteger(value) && value > 0 && value <= 253402300799;
+const isDays = value => Number.isInteger(value) && value >= 1 && value <= 365;
+const displayText = (value, max) => typeof value === 'string'
+  ? value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, max) || null
+  : null;
 
 // Only mount after the existing /admin authentication middleware.
 // The link is generated per installation. Only its fingerprint goes to the
@@ -29,12 +33,17 @@ module.exports = function kishspin(app, pool, { adminNav, fetchImpl = globalThis
   }
   const token = () => ready || (ready = link().catch(err => { ready = undefined; throw err; }));
 
-  async function remote(method, endpoint) {
+  async function remote(method, endpoint, payload) {
     const bearer = await token();
-    const result = await fetchImpl(api + endpoint, {
+    const options = {
       method, redirect: 'error', signal: AbortSignal.timeout(9000),
       headers: { Authorization: 'Bearer ' + bearer, Accept: 'application/json' }
-    });
+    };
+    if (payload !== undefined) {
+      options.headers['Content-Type'] = 'application/json';
+      options.body = JSON.stringify(payload);
+    }
+    const result = await fetchImpl(api + endpoint, options);
     if (!result.ok) throw Error('Service unavailable');
     return result.json();
   }
@@ -75,13 +84,15 @@ module.exports = function kishspin(app, pool, { adminNav, fetchImpl = globalThis
       if (!isTime(now) || !Array.isArray(codes)) throw Error('Bad list');
       const { rows } = await pool.query('SELECT id, label, hint FROM kishspin_labels');
       const info = new Map(rows.map(r => [r.id, r]));
-      const data = codes.map(({ id, created, start, device, hint, batchNumber }) => {
-        if (!isDigest(id) || !isTime(created) || !(start === null && device === null ||
+      const data = codes.map(({ id, created, start, device, hint, batchNumber, days = 1, model, android_version }) => {
+        if (!isDigest(id) || !isTime(created) || !isDays(days) || !(start === null && device === null ||
             isTime(start) && isDigest(device))) throw Error('Bad record');
         const notes = info.get(id);
         const suffix = notes?.hint || hint;
         return {
-          id, created, start, device: device && device.slice(0, 12),
+          id, created, start, days, device: device && device.slice(0, 12),
+          model: device ? displayText(model, 90) : null,
+          android_version: device ? displayText(android_version, 25) : null,
           hint: typeof suffix === 'string' && /^[A-Z2-9]{4}$/.test(suffix) ? suffix : '',
           label: notes?.label || '',
           batchNumber: Number.isInteger(batchNumber) && batchNumber >= 1 && batchNumber <= 10 ? batchNumber : null
@@ -108,10 +119,17 @@ module.exports = function kishspin(app, pool, { adminNav, fetchImpl = globalThis
     }
   });
 
-  app.post(base + '/issue', protect, async (_req, res) => {
+  app.post(base + '/issue', protect, async (req, res) => {
+    // Tabs opened before the duration picker was introduced still send {}.
+    const body = req.body;
+    const days = body && Object.hasOwn(body, 'days') ? body.days : 1;
+    if (!body || typeof body !== 'object' || Array.isArray(body) ||
+        Object.keys(body).some(key => key !== 'days') || !isDays(days)) {
+      return res.status(400).json({ error: 'Укажите целое число суток от 1 до 365.' });
+    }
     try {
-      const { code, valid_hours, redeem_before } = await remote('POST', 'issue');
-      if (typeof code !== 'string' || !/^[A-Z2-9]{11}$/.test(code) || valid_hours !== 24 ||
+      const { code, valid_hours, redeem_before } = await remote('POST', 'issue', { days });
+      if (typeof code !== 'string' || !/^[A-Z2-9]{11}$/.test(code) || valid_hours !== days * 24 ||
           !isTime(redeem_before)) throw Error('Bad issue response');
       // Issuance is final. A missing display hint must never prompt a retry.
       try {
