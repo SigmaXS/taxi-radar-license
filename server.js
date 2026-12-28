@@ -209,6 +209,7 @@ function sendLicense(req, res, kind, deviceId, body) {
 }
 
 app.use('/admin', requireAdmin);
+require('./analytics')(app, pool);
 
 // КишСпин использует тот же вход, но отдельную базу активаций.
 require('./kishspin')(app, pool, { adminNav: require('./admin_nav').adminNav });
@@ -228,7 +229,7 @@ const payments = require('./payments')(app, pool, { isValidDeviceId, escapeHtml,
 // «Отмена» — отдельный продукт: свой тест, ключи и подписка.
 require('./cancel')(app, pool, { isValidDeviceId, escapeHtml, generateCode, adminNav: require('./admin_nav').adminNav });
 
-app.get('/', (req, res) => res.set('X-Taxi-Radar-Revision', 'receipts-20').send('Taxi Radar License Server is running.'));
+app.get('/', (req, res) => res.set('X-Taxi-Radar-Revision', 'simple-21').send('Taxi Radar License Server is running.'));
 
 // Ссылка-приглашение: кнопка скачать APK и код друга, который ввести при первом запуске.
 app.get('/invite/:code?', (req, res) => {

@@ -30,7 +30,8 @@ test('admin navigation includes both products, trips and the old standalone prod
   assert.equal((html.match(/aria-current="page"/g) || []).length, 1);
   assert.ok(html.includes('href="/admin/kishspin" aria-current="page"'));
   assert.match(html, /view-devices[\s\S]+kishspin[\s\S]+\/admin\/trips[\s\S]+<details>[\s\S]+\/admin\/cancel/);
-  assert.ok(adminNav('/admin/scout').includes('href="/admin/scout" aria-current="page"'));
+  assert.ok(adminNav('/admin/analytics').includes('href="/admin/analytics" aria-current="page">Водители</a>'));
+  assert.doesNotMatch(html, /\/admin\/scout|Разведчик/);
 });
 
 test('the two primary panels have an accessible layout and keep issuance separate', () => {
@@ -38,7 +39,10 @@ test('the two primary panels have an accessible layout and keep issuance separat
   const city = kishPage(adminNav, 'example');
   for (const page of [city, radar]) {
     assert.match(page, /name="viewport" content="width=device-width,initial-scale=1"/);
-    assert.match(page, /class="admin-cards"/);
+    assert.match(page, /class="record-list"/);
+    assert.match(page, /<details class="new-key" id="keys"><summary>/);
+    assert.match(page, /<svg class="tr-icon .*?" aria-hidden="true"/);
+    assert.match(page, /<summary class="filter-icon" [^>]+aria-label="Фильтры"/);
     assert.match(page, /id="devices"/);
     assert.doesNotMatch(page, /КишСпин|КишСпина|PostgreSQL|maximum-scale/);
     const script = page.match(/<script[^>]*>([\s\S]+?)<\/script>/)[1];
@@ -49,6 +53,23 @@ test('the two primary panels have an accessible layout and keep issuance separat
   assert.match(radar, /action="\/admin\/generate"/);
   assert.match(city, /<script nonce="example">/);
   assert.doesNotMatch(city, /action="\/admin\/generate"/);
+});
+
+test('collapsed records keep full IDs, key codes, notes and actions behind one tap', () => {
+  const html = render([dev(1234, { device_info: 'Samsung Galaxy A16 · Android 13 · v3.0-test20' })]);
+  const summaries = [...html.matchAll(/<summary class="line">([\s\S]*?)<\/summary>/g)].map(x=>x[1]);
+  assert.equal(summaries.length, 2);
+  for (const head of summaries) {
+    assert.doesNotMatch(head, /<form|<button|<input|demo-key|sample-key|test-device/);
+    assert.match(head, /class="badge/);
+    assert.match(head, /class="end-date"/);
+    assert.match(head, /class="tr-icon i-arrow"/);
+  }
+  assert.match(summaries[1], /Galaxy A16/);
+  assert.match(summaries[1], /· 1234/);
+  assert.match(html, /test-device-1234/);
+  assert.doesNotMatch(html, /<details (?:class="record[^"]*"|id="unused") open/);
+  assert.match(render([dev(1)], {issued:1}), /class="record key-entry" open/);
 });
 
 test('search, country, subscriptions and referral lookup using local device data', () => {

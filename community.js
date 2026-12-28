@@ -1190,9 +1190,8 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
 
   const geocoder = require('./geocoder')(pool);
   app.locals.routeStats = require('./offer-routing')(app, { member, tooOften, geocoder, pool });
-  // Разведчик (scout.js) — только для доставки: такси радар берёт с сайта Яндекса, а доставку сайт не отдаёт,
-  // её читает телефон-разведчик в Яндекс Go. Водители без «Доставки» к нему не обращаются.
-  app.locals.scoutStats = require('./scout')(app, { member, escapeHtml, pool });
+  // Надбавки от водителей и карта ближайших точек.
+  require('./scout')(app, { member, pool });
 
   // События (концерты, матчи): /admin/events и /api/events/list.
   require('./events')(app, pool, { member, escapeHtml, geocoder });

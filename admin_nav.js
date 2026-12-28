@@ -7,13 +7,33 @@ const primary = [
 ];
 const sections = [
   ['Оплата', [['/admin/payments', 'Заявки MIA'], ['/admin/ledger', 'Журнал оплат']]],
-  ['Водители', [['/admin/community', 'Сообщество'], ['/admin/events', 'События'], ['/admin/messages', 'Сообщения'], ['/admin/contest', 'Конкурс']]],
-  ['Контроль', [['/admin/weekly', 'Сводка'], ['/admin/scout', 'Надбавки'], ['/admin/crashes', 'Ошибки'], ['/admin/apk', 'Обновление']]],
+  ['Общение', [['/admin/community', 'Сообщество'], ['/admin/events', 'События'], ['/admin/messages', 'Сообщения'], ['/admin/contest', 'Конкурс']]],
+  ['Контроль', [['/admin/analytics', 'Водители'], ['/admin/weekly', 'Сводка'], ['/admin/crashes', 'Ошибки'], ['/admin/apk', 'Обновление']]],
   ['Другие приложения', [['/admin/cancel', 'Отмена Pro']]],
 ];
 
-// Shared styles are embedded because each admin route already serves its own HTML.
-// Native details keeps navigation available under Kishinёв's strict script policy.
+// Decorative line icons. The corresponding control always supplies its own accessible label.
+const paths = {
+  plus: 'M12 5v14M5 12h14',
+  key: 'M13 5a5.8 5.8 0 1 1 1.6 9.4L11 18H8v3H3v-4.3l7-7A5.8 5.8 0 0 1 13 5ZM17 8.6h.1',
+  search: 'M17.5 10.5a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM16 16l5 5',
+  filter: 'M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0ZM18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z',
+  stats: 'M4 4v16h16M8 15v-4m5 4V5m5 10V8',
+  arrow: 'm9 5 7 7-7 7',
+  transfer: 'M4 7h16l-4-4M20 17H4l4 4',
+  refresh: 'M20 9a8.25 8.25 0 0 0-14-3L3 9m0-5v5h5m-4 6a8.25 8.25 0 0 0 14 3l3-3m0 5v-5h-5',
+  copy: 'M8 8h12v13H8zM4 16V3h12',
+  close: 'M6 6l12 12M18 6 6 18',
+  edit: 'M4 16v4h4L21 7l-4-4ZM14 6l4 4',
+  device: 'M8 2.5h8a2 2 0 0 1 2 2v15a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2ZM11 18h2',
+  clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 6v6l4 2',
+};
+function icon(name) {
+  if (!Object.hasOwn(paths, name)) throw new Error('Missing admin icon');
+  return `<svg class="tr-icon i-${name}" aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`;
+}
+
+// Native details keeps navigation available under the strict script policy.
 const style = `<style>
 :root{--ink:#132338;--muted:#52657a;--line:#d6dfe9;--pale:#edf2f7;--brand:#174c90;--accent:#ffcd25;--green:#096446;--red:#a62336;--gutter:clamp(12px,3vw,32px);scroll-padding-top:92px}
 html body{margin:0 auto!important;padding:0 var(--gutter) 48px!important;background:#f2f5f9;color:var(--ink);font:15px/1.48 system-ui,-apple-system,"Segoe UI",sans-serif;max-width:1350px}
@@ -56,6 +76,12 @@ nav.tr-nav{isolation:isolate;position:sticky;top:0;z-index:20;background:#102035
   body :is(input,select,textarea){font-size:16px!important;min-width:0}
   body .card{padding:14px;margin-bottom:14px;overflow-x:auto}
   body:not(.tr-dashboard) table:not(.admin-cards){display:block;overflow:auto;max-width:100%}
+  /* Keep readable column widths. Only the table region scrolls, including with a long address. */
+  body:not(.tr-dashboard) :is(.admin-table,.wrap)>table:not(.admin-cards){display:table;max-width:none;overflow-wrap:normal}
+  body:not(.tr-dashboard) table:not(.admin-cards) th{white-space:nowrap;overflow-wrap:normal}
+  body:not(.tr-dashboard) table:not(.admin-cards) td{word-break:normal;overflow-wrap:break-word;max-width:19rem}
+  body:not(.tr-dashboard) .admin-table table:not(.admin-cards) td:has(form){min-width:min(14rem,70vw);white-space:normal!important}
+  body:not(.tr-dashboard) .admin-table table:not(.admin-cards) td form{display:inline-flex!important;gap:6px}
   body:not(.tr-dashboard) form{max-width:100%;flex-wrap:wrap!important}
   body:not(.tr-dashboard) :is(pre,code){overflow-wrap:anywhere;white-space:pre-wrap}
   body table.admin-cards,body .admin-cards tbody{display:block;width:100%}
@@ -95,4 +121,4 @@ function adminNav(active) {
 </nav>`;
 }
 
-module.exports = { adminNav };
+module.exports = { adminNav, icon };

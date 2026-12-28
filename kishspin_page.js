@@ -1,5 +1,7 @@
 'use strict';
 
+const { icon } = require('./admin_nav');
+
 module.exports = function page(adminNav, nonce = '') {
   return `<!doctype html>
 <html lang="ru">
@@ -15,34 +17,27 @@ ${require('./admin_licenses')}
 dialog{width:min(420px,94vw);margin:auto;color:inherit;border:1px solid var(--line);border-radius:16px;padding:20px}
 dialog::backdrop{background:#10203585}
 #editor input{width:100%;margin-top:6px}
-#days{width:90px}
-#duration{margin-bottom:0}
-#issue{margin-left:auto}
 #output{margin-top:14px;background:#effaf4;border-radius:10px;padding:14px;border:1px solid #a4dcc0}
-#value{font:bold 21px monospace;letter-spacing:.05em;max-width:264px}
-#output p{margin-top:7px}
-#search{flex:1 1 250px}
-#tools,.space{margin-top:13px}
-[role=alert]:not(:empty){margin:10px 0;color:var(--red);font-weight:bold;overflow-wrap:anywhere}
-td:nth-child(2),td:nth-child(3){width:20%}
-td:nth-child(3) b{display:block}
-.tr-dashboard button.edit{text-align:left;font-size:14px;max-width:100%;padding:5px 0;border:0;overflow-wrap:anywhere;background:transparent;color:var(--brand)}
-.tr-dashboard .edit small{color:var(--brand);font-weight:normal}
-#empty{text-align:center;padding:25px 0 8px}
-@media(max-width:900px){
-  .tr-dashboard .admin-cards #rows td{display:grid;grid-template-columns:34% minmax(0,1fr);gap:8px;align-items:center}
-  #rows td:before{content:attr(data-title);color:var(--muted);font-size:13px}
-  #rows td>*{justify-self:start;min-width:0}
-  #value{max-width:none;width:100%}
-  #search{flex-basis:100%}
+#value{font:bold 20px monospace;letter-spacing:.05em;max-width:264px}
+#output p,.space{margin-top:10px}
+#duration{margin-top:12px}
+#empty{text-align:center;padding:16px}
+#count{white-space:nowrap}
+#reset{margin-top:8px}
+#updated{margin-top:12px}
+#editor .space,#editor .row{margin-top:12px}
+@media(max-width:520px){
+  #value{width:100%;max-width:none}
+  #range{font-size:12px}
+  #output .row button{flex:auto}
 }
-@media(max-width:720px){#issue{margin-left:0}}
-@media(max-width:540px){#issue,#presets{width:100%}.row{gap:8px}}
 </style>
+<template id="chevron">${icon('arrow')}</template>
+<template id="pen">${icon('edit')}</template>
 <main>
-<div class="page-title"><h1>Кишинёв</h1><span>Отдельная активация · время Кишинёва</span></div>
-<section class="card">
- <div class="row"><h2>Новый ключ</h2><a class="action-link" href="#devices">К устройствам ↓</a></div>
+<header class="page-title"><h1>Кишинёв</h1>
+ <details class="new-key" id="keys"><summary>${icon('plus')}<span class="add-caption">Новый ключ</span><span class="close-caption">Свернуть</span></summary>
+ <div class="issue-form">
  <p class="body-note">Ключ нужно ввести за 7 суток. Доступ начнётся с момента активации.</p>
  <div id="duration" class="toolbar">
   <label for="days">Срок в сутках</label>
@@ -60,28 +55,39 @@ td:nth-child(3) b{display:block}
   <div class="row"><input readonly id="value" aria-label="Новый ключ"><button class="green" id="copy">Скопировать</button><button id="hide">Скрыть ключ</button></div>
   <p id="issued" role="status"></p>
  </div>
- <div class="stats" aria-label="Фильтр по статусу">
-  <button data-state="all" aria-pressed="true">Все ключи <strong>—</strong></button>
-  <button data-state="new" aria-pressed="false">Свободные <strong>—</strong></button>
-  <button data-state="active" aria-pressed="false">Активные <strong>—</strong></button>
-  <button data-state="expired" aria-pressed="false">Истекли <strong>—</strong></button>
+ </div></details>
+</header>
+<section class="panel" id="devices">
+ <div class="row panel-title"><h2>Ключи</h2><small class="count" id="count" aria-live="polite"></small></div>
+ <div class="search-wrap">
+  <div class="searchbar">
+   <input type="search" id="search" autocomplete="off" spellcheck="false" aria-label="Поиск по ключу, метке, модели или ID" placeholder="Ключ, метка или ID">
+   <button type="button" id="reload" class="icon-btn" aria-label="Обновить" title="Обновить">${icon('refresh')}</button>
+  </div>
+  <details class="filter-wrap" id="filters">
+   <summary class="filter-icon" title="Фильтры" aria-label="Фильтры">${icon('filter')}</summary>
+   <div class="stats" role="group" aria-label="Фильтр по статусу">
+     <button data-state="all" aria-pressed="true">Все ключи <strong>—</strong></button>
+     <button data-state="new" aria-pressed="false">Свободные <strong>—</strong></button>
+     <button data-state="active" aria-pressed="false">Активные <strong>—</strong></button>
+     <button data-state="expired" aria-pressed="false">Истекли <strong>—</strong></button>
+   </div>
+   <button id="reset">Сбросить фильтр и поиск</button>
+  </details>
  </div>
- <details><summary>Что видно после активации</summary><p>Показаны первые 12 символов ID. Модель и версия Android появятся, если телефон их передал. Нажмите на метку, чтобы изменить её.</p></details>
-</section>
-<section class="card" id="devices">
- <div class="row"><h2>Ключи и устройства</h2><small id="updated">Загрузка…</small></div>
- <div id="tools" class="row">
-  <input type="search" id="search" autocomplete="off" spellcheck="false" aria-label="Поиск по ключу, метке, модели или ID" placeholder="Ключ, метка, модель или ID">
-  <button id="reset">Сбросить</button><button id="reload" class="blue">Обновить</button>
- </div>
- <p class="search-note" id="count" aria-live="polite"></p>
  <p role="alert" id="loadError"></p><p role="alert" id="searchError"></p>
- <table class="admin-cards">
-  <thead><tr><th scope="col">Статус</th><th scope="col">Ключ и метка</th><th scope="col">Устройство</th><th scope="col">Выдан</th><th scope="col">Активирован</th><th scope="col">Срок и остаток</th></tr></thead>
-  <tbody id="rows"></tbody>
- </table>
+ <div class="legend" aria-hidden="true"><span>Метка · ключ</span><span>Статус</span><span>Срок до</span><span class="other-date">Выдан</span></div>
+ <div id="rows" class="record-list"></div>
  <p id="empty" hidden></p>
+ <p class="footer-note" id="updated" role="status">Загрузка…</p>
 </section>
+<div class="panel">
+ <details class="fold"><summary>${icon('clock')}Сроки и привязка${icon('arrow')}</summary>
+  <div class="inside"><p>Время Кишинёва. Для свободного ключа показан срок активации, для активного — срок доступа.</p>
+  <p>Нажмите на строку, чтобы увидеть первые 12 символов ID телефона и изменить метку. Модель и версия Android отображаются, если телефон их передал.</p>
+  <p>Поиск по полному ключу выполняется в браузере.</p></div>
+ </details>
+</div>
 </main>
 <dialog id="editor" aria-labelledby="title">
  <form id="editForm">
@@ -109,7 +115,9 @@ function client() {
   const date = t => dateFormat.format(new Date(t * 1000));
   const names = { active: 'Активен', new: 'Свободен', expired: 'Истёк' };
   let records = [], state = 'all', query = '', hash = '', request = 0, editing = null;
-  let serverTime = 0, fetchedAt = 0, timers = [], nextChange = Infinity;
+  let serverTime = 0, fetchedAt = 0, nextChange = Infinity;
+  const timers = new Map();
+  const day = new Intl.DateTimeFormat('ru-RU', {day:'2-digit',month:'2-digit',timeZone:'Europe/Chisinau'});
   const now = () => serverTime + Math.floor((performance.now() - fetchedAt) / 1000);
   const status = (row, at) => row.end <= at ? 'expired' : row.start == null ? 'new' : 'active';
   const title = row => [row.batchNumber ? '№ ' + row.batchNumber : '', row.hint ? '•••• ' + row.hint : '']
@@ -141,11 +149,55 @@ function client() {
       node.textContent = (left >= 86400 ? Math.floor(left / 86400) + ' дн. ' : '') + time;
     }
   }
+  function fillRecord(record, row, key) {
+    const body = el('div', '', 'record-body');
+    const fields = el('dl', '', 'record-fields');
+    function field(label, value) {
+      const group = document.createElement('div');
+      const detail = document.createElement('dd');
+      detail.append(value);
+      group.append(el('dt', label), detail);
+      fields.append(group);
+      return detail;
+    }
+    const ident = field('Ключ и метка', el('b', title(row)));
+    if (row.label) ident.append(el('small', row.label));
+    const phone = field('Устройство', [row.model, row.android_version && 'Android ' + row.android_version].filter(Boolean).join(' · ') || '—');
+    if (row.device) phone.append(el('code', row.device));
+    const till = field(row.start == null ? 'Активировать до' : 'Доступ до', date(row.end));
+    if (key !== 'expired') {
+      const time = el('strong', '');
+      till.append(document.createElement('br'), time);
+      timers.set(time, row.end);
+      record.timer = time;
+      countdown(now());
+    }
+    field('Выдан', date(row.created));
+    field('Активирован', row.start == null ? '—' : date(row.start));
+    field('Срок доступа', duration(row.days));
+    const edit = el('button', row.label ? 'Изменить метку' : 'Добавить метку', 'edit body-note');
+    edit.prepend($('pen').content.cloneNode(true));
+    edit.onclick = () => {
+      editing = row.id;
+      $('key').textContent = title(row);
+      $('label').value = row.label || '';
+      $('editError').textContent = '';
+      $('editor').showModal();
+    };
+    body.append(fields, edit);
+    record.append(body);
+  }
   function render() {
     const at = now(), counts = { all: records.length, new: 0, active: 0, expired: 0 };
     const fragment = document.createDocumentFragment();
-    timers = [];
+    // Keep the selected item and keyboard position during automatic refresh.
+    const open = new Set([...$('rows').querySelectorAll('details[open]')].map(item => item.keyId));
+    const focused = document.activeElement;
+    const focusedId = focused?.closest('#rows details')?.keyId;
+    let restoreFocus;
+    timers.clear();
     nextChange = Infinity;
+    const today = date(at).slice(0, 8);
     for (const row of records) {
       const key = status(row, at);
       counts[key]++;
@@ -153,44 +205,35 @@ function client() {
       if (state !== 'all' && state !== key) continue;
       if (query && row.id !== hash && ![row.label, row.device, row.model, row.hint, title(row)]
         .some(s => String(s || '').toUpperCase().includes(query))) continue;
-      const tr = document.createElement('tr');
-      function cell(label, content) {
-        const td = document.createElement('td');
-        td.dataset.title = label;
-        td.append(content);
-        tr.append(td);
-        return td;
-      }
-      cell('Статус', el('span', names[key], 'badge ' + key));
-      const info = el('div', '');
-      info.append(el('b', title(row)), document.createElement('br'));
-      const edit = el('button', row.label || '＋ Добавить метку', 'edit');
-      if (row.label) edit.append(el('small', 'Изменить метку'));
-      edit.onclick = () => {
-        editing = row.id;
-        $('key').textContent = title(row);
-        $('label').value = row.label;
-        $('editError').textContent = '';
-        $('editor').showModal();
+      const record = el('details', '', 'record');
+      record.keyId = row.id;
+      const summary = el('summary', '', 'line');
+      const model = (row.model || '').replace(/^(Xiaomi|Samsung|Google|Apple)\s+/i, '');
+      const label = row.label || model || (row.batchNumber ? '№ ' + row.batchNumber : 'Ключ');
+      const suffix = row.hint || String(row.id).slice(0, 4);
+      const identity = el('span', '', 'identity');
+      identity.append(el('span', label, 'name'), el('span', '· ' + suffix, 'suffix'));
+      const full = date(row.end);
+      const short = full.slice(0, 8) === today ? full.slice(-8, -3) : day.format(new Date(row.end * 1000));
+      const end = el('span', '', 'end-date');
+      end.title = (row.start == null ? 'Активировать до ' : 'Доступ до ') + full;
+      end.append(el('span', full, 'date-long'), el('span', short, 'date-short'));
+      summary.setAttribute('aria-label', [label, title(row), names[key], end.title].join(', '));
+      summary.append(identity, el('span', names[key], 'badge ' + key), end, el('span', date(row.created), 'other-date'), $('chevron').content.cloneNode(true));
+      record.append(summary);
+      record.ontoggle = () => {
+        if (!record.isConnected) return;
+        if (record.open) {
+          if (record.childElementCount === 1) fillRecord(record, row, key);
+          else if (record.timer) { timers.set(record.timer, row.end); countdown(now()); }
+        } else if (record.timer) timers.delete(record.timer);
       };
-      info.append(edit);
-      cell('Ключ', info);
-      const phone = el('div', '');
-      if (row.model) phone.append(el('b', row.model));
-      if (row.android_version) phone.append(el('small', 'Android ' + row.android_version));
-      phone.append(el('code', row.device || '—'));
-      cell('Модель / ID', phone);
-      cell('Выдан', date(row.created));
-      cell('Активирован', row.start == null ? '—' : date(row.start));
-      const detail = el('div', '');
-      detail.append(el('b', duration(row.days)), el('small', row.start == null ? 'Активировать до' : 'Доступ до'), date(row.end));
-      if (key !== 'expired') {
-        const time = el('strong', '');
-        detail.append(document.createElement('br'), time);
-        timers.push([time, row.end]);
+      if (open.has(row.id)) {
+        record.open = true;
+        fillRecord(record, row, key);
       }
-      cell('Срок', detail);
-      fragment.append(tr);
+      if (row.id === focusedId) restoreFocus = focused.matches('.edit') ? record.querySelector('.edit') : summary;
+      fragment.append(record);
     }
     for (const button of filters) {
       button.setAttribute('aria-pressed', String(state === button.dataset.state));
@@ -198,7 +241,9 @@ function client() {
     }
     const found = fragment.childElementCount;
     $('rows').replaceChildren(fragment);
-    $('count').textContent = 'Показано ' + found + ' из ' + records.length + ' · Полный ключ проверяется только в браузере.';
+    if (restoreFocus) restoreFocus.focus({preventScroll:true});
+    else if (focusedId) $('search').focus({preventScroll:true});
+    $('count').textContent = (state === 'all' ? 'Показано' : names[state]) + ' ' + found + ' из ' + records.length;
     $('empty').hidden = found > 0;
     $('empty').textContent = records.length ? 'Нет совпадений. Попробуйте сбросить фильтр.' : 'Ключей пока нет.';
     countdown(at);
@@ -304,12 +349,14 @@ function client() {
         throw Error('Срок или ключ не подтверждён. Проверьте список перед повторной попыткой.');
       }
       $('value').value = result.code;
+      $('keys').open = true;
       $('output').hidden = false;
       $('copy').textContent = 'Скопировать';
       $('issued').textContent = 'Сохраните ключ сейчас. Он показан один раз. Срок доступа — ' +
         duration(days) + '. Активировать до ' + date(result.redeem_before) + '.';
       load();
     } catch (error) {
+      $('keys').open = true;
       $('issueError').textContent = error.message;
       lockIssue(false);
     }
@@ -324,6 +371,9 @@ function client() {
       $('value').select();
       $('copy').textContent = 'Скопируйте вручную';
     }
+  };
+  $('keys').ontoggle = () => {
+    if (!$('keys').open && !$('output').hidden) $('hide').click();
   };
   $('hide').onclick = () => {
     $('value').value = '';
