@@ -9,6 +9,7 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 const isDigest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const isTime = value => Number.isSafeInteger(value) && value > 0 && value <= 253402300799;
 const isDays = value => Number.isInteger(value) && value >= 1 && value <= 365;
+const isRevision = value => Number.isSafeInteger(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER - 2;
 const displayText = (value, max) => typeof value === 'string'
   ? value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, max) || null
   : null;
@@ -44,7 +45,7 @@ module.exports = function kishspin(app, pool, { adminNav, fetchImpl = globalThis
       options.body = JSON.stringify(payload);
     }
     const result = await fetchImpl(api + endpoint, options);
-    if (!result.ok) throw Error('Service unavailable');
+    if (!result.ok) throw Object.assign(Error('Service unavailable'), { upstream: result.status });
     return result.json();
   }
 
@@ -84,13 +85,22 @@ module.exports = function kishspin(app, pool, { adminNav, fetchImpl = globalThis
       if (!isTime(now) || !Array.isArray(codes)) throw Error('Bad list');
       const { rows } = await pool.query('SELECT id, label, hint FROM kishspin_labels');
       const info = new Map(rows.map(r => [r.id, r]));
-      const data = codes.map(({ id, created, start, device, hint, batchNumber, days = 1, model, android_version }) => {
+      const data = codes.map(({ id, created, start, device, hint, batchNumber, days = 1, model, android_version,
+        version, blocked, period_start }) => {
         if (!isDigest(id) || !isTime(created) || !isDays(days) || !(start === null && device === null ||
             isTime(start) && isDigest(device))) throw Error('Bad record');
+        // During a rolling upgrade the old service remains readable, with edits disabled.
+        const managed = version !== undefined || blocked !== undefined || period_start !== undefined;
+        if (managed && (!isRevision(version) || typeof blocked !== 'boolean' ||
+          version % 2 !== Number(start !== null) ||
+          (start === null ? period_start !== null : !isTime(period_start) || period_start < start || period_start > now))) {
+          throw Error('Invalid subscription');
+        }
         const notes = info.get(id);
         const suffix = notes?.hint || hint;
         return {
           id, created, start, days, device: device && device.slice(0, 12),
+          ...(managed && { version, blocked, period_start }),
           model: device ? displayText(model, 90) : null,
           android_version: device ? displayText(android_version, 25) : null,
           hint: typeof suffix === 'string' && /^[A-Z2-9]{4}$/.test(suffix) ? suffix : '',
@@ -101,6 +111,45 @@ module.exports = function kishspin(app, pool, { adminNav, fetchImpl = globalThis
       res.json({ now, codes: data });
     } catch {
       res.status(502).json({ error: 'Не удалось загрузить статусы КишСпина. Обновите список чуть позже.' });
+    }
+  });
+
+  app.post(base + '/device', protect, async (req, res) => {
+    const { id } = req.body || {};
+    if (!isDigest(id) || Object.keys(req.body).length !== 1) return res.status(400).json({ error: 'Проверьте ключ.' });
+    try {
+      const { codes } = await remote('GET', 'list');
+      const row = codes.find(item => item.id === id);
+      if (!isDigest(row?.device) || !isTime(row?.start)) return res.status(404).json({ error: 'Нет привязки к устройству.' });
+      // Only this protected detail action returns the full pseudonymous ID.
+      res.json({ id, device: row.device });
+    } catch {
+      res.status(502).json({ error: 'Не удалось получить ID устройства.' });
+    }
+  });
+
+  app.post(base + '/change', protect, async (req, res) => {
+    const { id, version, action, delta } = req.body || {};
+    if (!isDigest(id) || !isRevision(version) || !['block', 'unblock', 'days'].includes(action) ||
+        !Number.isInteger(delta) || Object.keys(req.body).length !== 4 ||
+        (action === 'days' ? !isDays(Math.abs(delta)) : delta !== 0)) {
+      return res.status(400).json({ error: 'Проверьте ключ, действие и количество дней.' });
+    }
+    try {
+      const saved = await remote('POST', 'change', { id, version, action, delta });
+      if (saved?.ok !== true || saved.id !== id || saved.version !== version + 2) throw Error('Missing confirmation');
+      res.json({ ok: true, id, version: saved.version });
+    } catch (e) {
+      const errors = {
+        404: 'Ключ не найден или управление пока недоступно. Обновите список.',
+        409: 'Ключ уже изменился. Обновите список и проверьте новый срок.',
+        410: 'Срок активации прошёл. Для этого телефона нужен новый ключ.',
+        422: 'Срок должен оставаться положительным и не превышать 365 суток. Для остановки доступа заблокируйте ключ.',
+        429: 'Слишком много действий. Повторите через минуту.'
+      };
+      if (Object.hasOwn(errors, e?.upstream)) return res.status(e.upstream).json({ error: errors[e.upstream] });
+      // Do not retry financial operations on timeouts or ambiguous upstream errors.
+      res.status(502).json({ error: 'Нет подтверждения. Сначала обновите список и проверьте срок и статус ключа.' });
     }
   });
 

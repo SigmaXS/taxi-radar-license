@@ -7,7 +7,7 @@ const primary = [
 ];
 const sections = [
   ['Оплата', [['/admin/payments', 'Заявки MIA'], ['/admin/ledger', 'Журнал оплат']]],
-  ['Общение', [['/admin/community', 'Сообщество'], ['/admin/events', 'События'], ['/admin/messages', 'Сообщения'], ['/admin/contest', 'Конкурс']]],
+  ['Общение', [['/admin/chat', 'Чат водителей'], ['/admin/community', 'Сообщество'], ['/admin/events', 'События'], ['/admin/messages', 'Сообщения'], ['/admin/contest', 'Конкурс']]],
   ['Контроль', [['/admin/analytics', 'Водители'], ['/admin/weekly', 'Сводка'], ['/admin/crashes', 'Ошибки'], ['/admin/apk', 'Обновление']]],
   ['Другие приложения', [['/admin/cancel', 'Отмена Pro']]],
 ];

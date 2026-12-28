@@ -88,8 +88,8 @@ function fixture({ upstream, failHint = false } = {}) {
 
 test('all KishSpin routes use the existing admin middleware before SQL or fetch', async () => {
   const { call, calls, sql } = fixture();
-  for (const path of ['', '/link', '/data', '/label', '/issue']) {
-    const body = path === '/label' || path === '/issue' ? {} : undefined;
+  for (const path of ['', '/link', '/data', '/label', '/issue', '/change', '/device']) {
+    const body = ['/label', '/issue', '/change', '/device'].includes(path) ? {} : undefined;
     assert.equal((await call(path, { admin: false, body })).status, 401);
   }
   assert.deepEqual(sql, []);
@@ -127,7 +127,7 @@ test('page keeps per-request CSP nonce, one-day default, presets and bounded man
 
 test('missing header, foreign origin and non-JSON writes fail before any side effect', async () => {
   const { call, calls, sql } = fixture();
-  for (const path of ['/data', '/label', '/issue']) {
+  for (const path of ['/data', '/label', '/issue', '/change', '/device']) {
     const body = path === '/data' ? undefined : path === '/label' ? { id, label: 'А' } : {};
     const invalid = [{ 'x-kishspin': undefined }, { 'x-kishspin': '0' }, { 'sec-fetch-site': 'cross-site' }];
     if (body) invalid.push({ origin: undefined }, { origin: 'https://other.example.test' },
@@ -278,5 +278,74 @@ test('invalid or unavailable upstream responses fail without retry or leaked det
     assert.ok(!result.text.includes(token) && !result.text.includes(issued.code));
     assert.equal(calls.length, 1);
     assert.equal(labels.size, 0);
+  }
+});
+
+test('full device digest requires a separate explicit read and contains no Android ID, credential or other keys', async () => {
+  const { call, calls } = fixture();
+  assert.equal((await call('/device', { body: { id, other: 1 } })).status, 400);
+  assert.equal((await call('/device', { body: { id: 'xyz' } })).status, 400);
+  assert.equal(calls.length, 0);
+  assert.equal((await call('/device', { body: { id: unused.id } })).status, 404);
+  const result = await call('/device', { body: { id } });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.json, { id, device });
+  assert.match(result.headers['cache-control'], /no-store/);
+  assert.equal(calls.at(-1).url.pathname, base + '/list');
+});
+
+test('new list and view expose the period separately from the original activation date', async () => {
+  const row = { ...active, days: 8, version: 5, blocked: true, period_start: active.start + 12 };
+  const { call } = fixture({ upstream: () => ({ ok: true, json: async () => ({ ...list, codes: [row] }) }) });
+  const data = await call('/data');
+  assert.equal(data.status, 200);
+  assert.deepEqual(data.json.codes, [{ ...row, device: device.slice(0, 12), label: '', model: null, android_version: null }]);
+  const html = (await call('')).text;
+  for (const label of ['Заблокировать', 'Разблокировать', 'Добавить дни', 'Убрать дни', 'Показать ID']) {
+    assert(html.includes(label));
+  }
+  assert.doesNotThrow(() => new Function(html.match(/<script nonce="[^"]+">([\s\S]+)<\/script>/)[1]));
+  for (const fields of [{ version: '5' }, { version: 2 }, { blocked: 'false' }, { period_start: list.now + 1 },
+    { period_start: 123 }, { period_start: null }]) {
+    const { call } = fixture({ upstream: () => ({ ok: true, json: async () => ({ ...list, codes: [{ ...row, ...fields }] }) }) });
+    assert.equal((await call('/data')).status, 502);
+  }
+});
+
+test('term and status mutations are restricted to an exact revision and confirmed once per request', async () => {
+  for (const [action, delta] of [['days', 30], ['days', -2], ['block', 0], ['unblock', 0]]) {
+    const request = { id, action, version: 1, delta };
+    const reply = { ok: true, version: 3, id };
+    const { call, calls } = fixture({ upstream: () => ({ ok: true, json: async () => ({ ...reply, extra: 'private' }) }) });
+    const result = await call('/change', { body: request });
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.json, reply);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].method, 'POST');
+    assert.equal(calls[0].url.pathname, base + '/change');
+    assert.equal(calls[0].headers.Authorization, 'Bearer ' + token);
+    assert.deepEqual(JSON.parse(calls[0].body), request);
+  }
+});
+
+test('invalid changes never reach the database or activation server', async () => {
+  const { call, calls, sql } = fixture();
+  for (const fields of [{ id: 'x' }, { version: -1 }, { version: 1.5 }, { version: '0' }, { delta: 0 }, { delta: -366 },
+    { delta: true }, { delta: '1' }, { delta: 1.5 }, { delta: 366 }, { action: 'unblock' }, { action: 'bad' }, { blocked: false }]) {
+    assert.equal((await call('/change', { body: { id, version: 1, action: 'days', delta: 1, ...fields } })).status, 400);
+  }
+  assert.equal(calls.length, 0);
+  assert.equal(sql.length, 0);
+});
+
+test('stale or ambiguous changes are never retried or implicitly accepted', async () => {
+  for (const code of [200, 404, 409, 410, 422, 429, 503]) {
+    const { call, calls } = fixture({ upstream: () => ({
+      ok: code === 200, status: code, json: async () => ({ id, version: 2, ok: true, message: token })
+    }) });
+    const result = await call('/change', { body: { id, version: 1, action: 'days', delta: 7 } });
+    assert.equal(result.status, code === 200 || code === 503 ? 502 : code);
+    assert(!result.text.includes(token));
+    assert.equal(calls.length, 1);
   }
 });

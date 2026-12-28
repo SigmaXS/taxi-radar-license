@@ -41,7 +41,7 @@ const PLACE_TYPES = ['food', 'wash', 'fuel', 'coffee', 'wc', 'tire', 'parking', 
 // Стоянка такси у аэропорта Кишинёва: «в очереди», если телефон пинговал недавно.
 const AIRPORT_QUEUE_MINUTES = 5;
 
-module.exports = function registerCommunity(app, pool, { isValidDeviceId, escapeHtml }) {
+module.exports = function registerCommunity(app, pool, { isValidDeviceId, escapeHtml, chatOptions }) {
   const baseTables = pool.query(`
     CREATE TABLE IF NOT EXISTS chat_users (
       device_id VARCHAR(100) PRIMARY KEY,
@@ -61,6 +61,10 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
     CREATE INDEX IF NOT EXISTS chat_messages_created ON chat_messages (created);
     ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS reply_to BIGINT;
     ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS edited_at TIMESTAMP;
+    ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS alert_due TIMESTAMPTZ;
+    ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS alert_attempts INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX IF NOT EXISTS chat_alert_due ON chat_messages(alert_due, id)
+      WHERE alert_due IS NOT NULL AND NOT deleted;
     CREATE TABLE IF NOT EXISTS client_tags (
       phone_hash CHAR(64) NOT NULL,
       device_id VARCHAR(100) NOT NULL,
@@ -228,8 +232,8 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
     res.json({ ok: true, nickname });
   }));
 
-  // after — id последнего сообщения, что уже есть у приложения; без него — последние 50.
-  const CHAT_COLS = `m.id, m.device_id, m.nickname, m.text, m.created, m.reply_to, m.edited_at,
+  // after — новые сообщения, before — история до первого сообщения на экране.
+  const CHAT_COLS = `m.id, m.device_id, m.nickname, m.text, m.created, m.reply_to, m.edited_at, m.deleted,
            COALESCE(u.is_admin, false) AS admin, r.nickname AS reply_nick, r.text AS reply_text, r.deleted AS reply_deleted`;
   const CHAT_FROM = `FROM chat_messages m LEFT JOIN chat_users u ON u.device_id = m.device_id
            LEFT JOIN chat_messages r ON r.id = m.reply_to`;
@@ -245,15 +249,11 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
     reply_nick: m.reply_to && !m.reply_deleted ? m.reply_nick : null,
     reply_text: m.reply_to && !m.reply_deleted ? String(m.reply_text || '').slice(0, 80) : null
   });
+  const chat = require('./driver_chat')(app, pool, {
+    ready: baseTables, select: `SELECT ${CHAT_COLS} ${CHAT_FROM}`, chatDto, ...chatOptions
+  });
   app.post('/api/chat/list', member(async (req, res, deviceId) => {
-    const after = parseInt(req.body.after, 10);
-    const rows = Number.isFinite(after) && after > 0
-      ? (await pool.query(
-        `SELECT ${CHAT_COLS} ${CHAT_FROM}
-         WHERE m.id > $1 AND NOT m.deleted ORDER BY m.id LIMIT 100`, [after])).rows
-      : (await pool.query(
-        `SELECT * FROM (SELECT ${CHAT_COLS} ${CHAT_FROM}
-         WHERE NOT m.deleted ORDER BY m.id DESC LIMIT 50) t ORDER BY id`)).rows;
+    const { after, messages, has_more } = await chat.list(req.body, deviceId);
     const me = (await pool.query('SELECT nickname, muted, is_admin FROM chat_users WHERE device_id = $1', [deviceId])).rows[0];
     // Удалённые админом сообщения приложение должно убрать у себя.
     const deleted = Number.isFinite(after) && after > 0
@@ -271,7 +271,7 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
       me: me ? { nickname: me.nickname, muted: me.muted, admin: me.is_admin } : null,
       deleted,
       edits,
-      messages: rows.map(m => chatDto(m, deviceId))
+      messages, has_more
     });
   }));
 
@@ -322,11 +322,8 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
       const target = (await pool.query('SELECT 1 FROM chat_messages WHERE id = $1 AND NOT deleted', [replyTo])).rows[0];
       if (!target) replyTo = null;
     } else replyTo = null;
-    const r = await pool.query(
-      'INSERT INTO chat_messages (device_id, nickname, text, reply_to) VALUES ($1, $2, $3, $4) RETURNING id, created',
-      [deviceId, me.nickname, text, replyTo]
-    );
-    res.json({ ok: true, id: Number(r.rows[0].id) });
+    const id = await chat.send(deviceId, me.nickname, text, replyTo);
+    res.json({ ok: true, id });
   }));
 
   // Свои сообщения: изменить (в течение суток) и удалить.
@@ -1557,7 +1554,8 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
         <div class="card"><h2>🗺 Метки на дороге (активные: ${reports.length})</h2>
           <div class="admin-table" tabindex="0" role="region" aria-label="Дорожные метки"><table><tr><th>Тип</th><th>Где</th><th>Поставлена</th><th>До</th><th>Кто</th><th></th></tr>${reportRows || '<tr><td colspan="6">Нет активных меток</td></tr>'}</table></div>
         </div>
-        <div class="card"><h2>💬 Чат (последние 100)</h2>
+        <div class="card" id="chat"><h2>💬 Чат (последние 100)</h2>
+          <p><a href="/admin/chat">Весь чат и уведомления</a></p>
           <div class="admin-table" tabindex="0" role="region" aria-label="Чат"><table><tr><th>Время</th><th>Кто</th><th>Сообщение</th><th></th></tr>${chatRows || '<tr><td colspan="4">Сообщений пока нет</td></tr>'}</table></div>
         </div>
         <script>
