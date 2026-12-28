@@ -54,7 +54,7 @@ function setup(t) {
     await routes[(admin ? '/admin' : '/api') + '/support/' + action](req,res);
     assert.match(sent['Cache-Control'],/no-store/);
     if (status >= 400) assert.deepEqual(Object.keys(data),['error']);
-    return {status,data,type};
+    return {status,data,type,headers:sent};
   }
   const phone = (action,token,body,extra) => call(false,action,token,body,extra);
   const admin = (action,token,body,extra) => call(true,action,token,body,extra);
@@ -221,4 +221,202 @@ test('bounded capacity and rate limit apply even to authenticated clients',async
   assert.equal((await open('next')).status,200);
   for (let n=0;n<12;n++) await admin('claim',null,{code:'00000000'});
   assert.equal((await admin('claim',null,{code:'00000000'})).status,429);
+});
+
+test('short diagnostic trace is opt-in after approval, replaceable and cleared on revocation or RC8 poll',async t=>{
+  const {open,claim,phone,admin,active}=setup(t);
+  const {data:{code,token:p}}=await open();
+  const trace=['PROBE:START:0','RUN:FOUND:1032','PICK:UNCONFIRMED:999999'];
+  assert.equal((await phone('poll',p,{trace})).status,409);
+  const {data:{token:a}}=await claim(code);
+  assert.equal((await phone('poll',p,{trace})).status,409);
+  assert.equal((await phone('allow',p,{...approval,trace})).status,400);
+  assert.deepEqual((await phone('allow',p,approval)).data,{ok:true,guideVersion:1});
+  assert.equal(Object.hasOwn((await admin('poll',a)).data,'trace'),false);
+  assert.equal((await admin('poll',a,{trace})).status,400);
+  assert.equal((await phone('poll',p,{trace})).status,200);
+  assert.deepEqual((await admin('poll',a)).data.trace,trace);
+  const distinct=await active('another-device');
+  assert.equal(Object.hasOwn((await admin('poll',distinct.a)).data,'trace'),false);
+  assert.equal((await phone('poll',p,{trace:[]})).status,200);
+  assert.deepEqual((await admin('poll',a)).data.trace,[]);
+  await phone('poll',p,{trace});
+  await phone('poll',p,{diagnostic:'CHECK_OK'});
+  assert.equal(Object.hasOwn((await admin('poll',a)).data,'trace'),false);
+  await phone('poll',p,{trace});
+  await phone('end',p);
+  assert.equal((await admin('poll',a)).status,410);
+});
+
+test('trace permits only known origins and stages with canonical milliseconds, no free text',async t=>{
+  const {active,phone,admin}=setup(t);
+  const {p,a}=await active();
+  const events='START OPEN PANEL FOUND STABLE MISSING LATE CHANGED COVERED PIN FOCUS STATE RECHECK TAP REJECTED UNCONFIRMED OK CLOSE ERROR'.split(' ');
+  for (const event of events) {
+    const trace=Array(12).fill('RUN:'+event+':123');
+    assert.equal((await phone('poll',p,{trace})).status,200);
+    assert.deepEqual((await admin('poll',a)).data.trace,trace);
+  }
+  for (const trace of [null,{},'RUN:TAP:100',[null],[{}],[['PROBE:STATE:42']],Array(13).fill('RUN:OK:1'),
+      ['UNKNOWN:OK:42'],['RUN:TEXT:1'],['RUN:TAP:1\n'],['PROBE:STATE:0:extra'],
+      ['RUN:START:00'],['PICK:OK:01'],['RUN:STABLE:1000000'],['PICK:PIN:1.5'],['PROBE:OPEN:-1']]) {
+    assert.equal((await phone('poll',p,{trace,diagnostic:'CLOSE'})).status,400);
+  }
+  const info=(await admin('poll',a)).data;
+  assert.equal(info.diagnostic,'NONE');
+  assert.deepEqual(info.trace,Array(12).fill('RUN:ERROR:123'));
+});
+
+const guide = { id:'abcdef9876543210', draft:{weight:3,cityWait:2} };
+const nextGuide = { id:'abcdef9876543211', draft:{} };
+const guideFrame = {'X-Support-Guide':guide.id};
+const pick = {id:guide.id, kind:'pick', x:0, y:10000};
+const move = {...pick,kind:'move'};
+
+async function editing(t) {
+  const api = setup(t);
+  const {p,a} = await api.active();
+  const poll = body => api.phone('poll',p,body);
+  const update = body => api.admin('guide',a,body);
+  const jpeg = headers => api.phone('frame',p,frame,headers);
+  const read = async () => (await api.admin('poll',a)).data;
+  const frameTag = async () => (await api.admin('frame',a)).headers['X-Support-Guide'];
+  assert.equal((await poll({guide})).status,200);
+  assert.equal((await jpeg(guideFrame)).status,200);
+  return {...api,p,a,poll,update,jpeg,read,frameTag};
+}
+
+test('guide requires consent, an authenticated session and an explicitly tagged current frame',async t=>{
+  const {phone,admin,paired}=setup(t);
+  const {p,a}=await paired();
+  assert.equal((await phone('poll',p,{guide})).status,409);
+  assert.equal((await admin('guide',a,pick)).status,409);
+  assert.equal((await phone('allow',p,{...approval,settings:{weight:3}})).status,200);
+  assert.equal((await admin('guide',a,pick)).status,409);
+  for (const bad of [{},false,[],guide,{id:guide.id},{...nextGuide,extra:true},
+      {...guide,draft:null},{...nextGuide,id:'011'},{...nextGuide,id:guide.id.toUpperCase()},
+      {...guide,draft:{weight:8}},{...guide,draft:{x:0}},{...guide,draft:{launch:true}}]) {
+    assert.equal((await phone('poll',p,{guide:bad})).status,400);
+  }
+  const valid = {id:guide.id,draft:{}};
+  assert.equal((await phone('poll',p,{guide:valid})).status,200);
+  assert.deepEqual((await admin('poll',a)).data.guide,valid);
+  assert.equal((await admin('guide',a,pick)).status,409);
+  assert.equal((await phone('frame',p,frame,{'X-Support-Guide':'bad'})).status,400);
+  assert.equal((await phone('frame',p,frame,{'X-Support-Guide':nextGuide.id})).status,200);
+  assert.equal((await admin('frame',a)).headers['X-Support-Guide'],undefined);
+  assert.equal((await admin('guide',a,pick)).status,409);
+  await phone('frame',p,frame,guideFrame);
+  assert.equal((await admin('frame',a)).headers['X-Support-Guide'],guide.id);
+  assert.equal((await admin('guide',p,pick)).status,403);
+  assert.equal((await admin('guide',a,pick,{Origin:'https://other.example'})).status,403);
+  assert.equal((await admin('guide',a,{...pick,id:nextGuide.id})).status,409);
+  for (const bad of [{...pick,x:-1},{...pick,y:10001},{...pick,x:'0'},{...pick,x:1.2},
+      {...pick,kind:'tap'},{...pick,id:7},{...pick,app:'other'},{...pick,kind:null},{id:pick.id,kind:'move'}]) {
+    assert.equal((await admin('guide',a,bad)).status,400);
+  }
+});
+
+test('cursor keeps only the last movement, never overwrites discrete edits and delivers once',async t=>{
+  const {poll,update,read}=await editing(t);
+  assert.deepEqual((await read()).guide,guide);
+  assert.equal((await update(move)).status,200);
+  assert.equal((await update({...move,x:10000})).status,200);
+  assert.deepEqual((await poll({guide})).data.cursor,{...move,x:10000});
+  assert.equal((await poll({guide})).data.cursor,undefined);
+  assert.equal((await update(move)).status,200);
+  assert.equal((await update(pick)).status,200);
+  assert.equal((await update({...pick,kind:'down'})).status,409);
+  assert.equal((await update(move)).status,200);
+  assert.deepEqual((await poll({guide})).data.cursor,pick);
+  for (const kind of ['up','down']) {
+    assert.equal((await update({...pick,kind})).status,200);
+    assert.deepEqual((await poll({guide})).data.cursor,{...pick,kind});
+    assert.equal((await poll({guide})).data.cursor,undefined);
+  }
+});
+
+test('withdrawal, editor change, frame mismatch and pending proposals drop cursors immediately',async t=>{
+  const {a,admin,poll,update,read,frameTag,jpeg}=await editing(t);
+  for (const stop of [{guide:null},{},{guide:nextGuide}]) {
+    assert.equal((await update(pick)).status,200);
+    assert.equal((await poll(stop)).data.cursor,undefined);
+    assert.equal(await frameTag(),undefined);
+    assert.deepEqual((await read()).guide,stop.guide ?? undefined);
+    assert.equal((await poll({guide})).data.cursor,undefined);
+    assert.equal((await update(pick)).status,409);
+    await jpeg(guideFrame);
+  }
+  await update(pick);
+  await jpeg({});
+  assert.equal(await frameTag(),undefined);
+  assert.equal((await poll({guide})).data.cursor,undefined);
+  await jpeg(guideFrame);
+  await update(pick);
+  const {id} = (await admin('propose',a,{changes:guide.draft,guideId:guide.id})).data;
+  assert.equal((await read()).guide,undefined);
+  assert.equal(await frameTag(),undefined);
+  const r = (await poll({guide})).data;
+  assert.equal(r.cursor,undefined);
+  assert.equal(r.proposal.id,id);
+  assert.equal((await read()).guide,undefined);
+  assert.equal((await update(pick)).status,409);
+});
+
+test('editor consent and frame expire independently, stale pointer is never replayed',async t=>{
+  const {poll,update,tick,read,frameTag,jpeg}=await editing(t);
+  await update(pick);
+  tick(1300);
+  assert.equal((await poll({guide})).data.cursor,undefined);
+  tick(1700);
+  assert.equal(await frameTag(),guide.id);
+  tick(1);
+  assert.deepEqual((await read()).guide,guide);
+  assert.equal(await frameTag(),undefined);
+  assert.equal((await update(pick)).status,409);
+  await jpeg(guideFrame);
+  assert.equal(await frameTag(),guide.id);
+  tick(1300);
+  assert.equal((await read()).guide,undefined);
+  assert.equal(await frameTag(),undefined);
+  assert.equal((await update(pick)).status,409);
+  await poll({guide});
+  assert.equal(await frameTag(),undefined);
+});
+
+test('ten cursor requests per rolling second including across re-opened drafts',async t=>{
+  const {poll,update,tick,jpeg}=await editing(t);
+  for(let i=0;i<10;i++) assert.equal((await update({...move,x:i})).status,200);
+  assert.equal((await update(pick)).status,429);
+  await poll({guide:null});
+  await poll({guide});
+  await jpeg(guideFrame);
+  tick(999);
+  assert.equal((await update(pick)).status,429);
+  tick(1);
+  assert.equal((await update(pick)).status,200);
+});
+
+test('a proposal must match the live editor and the whole current draft in any field order',async t=>{
+  const {a,admin,poll,read,tick,jpeg}=await editing(t);
+  const submit=body=>admin('propose',a,body);
+  const exact={guideId:guide.id,changes:{cityWait:2,weight:3}};
+  for (const stale of [
+    {changes:guide.draft}, {...exact,guideId:nextGuide.id}, {...exact,guideId:null},
+    {...exact,changes:{cityWait:2}}, {...exact,changes:{...guide.draft,price:'red'}},
+    {...exact,changes:{...guide.draft,weight:4}}, {...exact,changes:{cityWait:2,alpha:92}}
+  ]) assert.equal((await submit(stale)).status,409);
+  tick(2200);
+  await poll({guide});
+  tick(801);
+  assert.equal((await submit(exact)).status,409);
+  await jpeg(guideFrame);
+  await poll({guide:null});
+  assert.equal((await submit(exact)).status,409);
+  await poll({guide});
+  await jpeg(guideFrame);
+  assert.equal((await submit(exact)).status,200);
+  const status=await read();
+  assert.equal(status.guide,undefined);
+  assert.deepEqual(status.proposal.changes,guide.draft);
 });

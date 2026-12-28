@@ -36,8 +36,6 @@ main .monitor{position:sticky;top:88px;overflow:hidden;background:#101d30;color:
 #placeholder{color:#c3d2e7;margin:18px;text-align:center}
 .screenBar strong{color:white}.dot{display:inline-block;width:9px;height:9px;background:#50da9b;border-radius:100%;margin-right:8px}
 .monitor[data-offline] .dot{background:#ffd473}
-#frame:fullscreen{height:100vh}
-#expand{background:#1e314a;color:#eff6ff;border-color:#435572}
 #checklist{display:grid;gap:8px;margin:12px 0}
 .check{border-left:3px solid #c5d0df;padding:4px 10px;font-size:14px}
 .check b{display:block;margin:0 0 3px} .check.ok{border-color:#138560}.check.warn{border-color:#e59a2a}
@@ -58,6 +56,44 @@ main .toolbar{justify-content:flex-end}
 #time{font-variant-numeric:tabular-nums;font-weight:700}
 #message{margin:12px 0}
 @media(max-width:755px){#session{display:flex;flex-direction:column;align-items:stretch}main .monitor{position:static}#frame{height:48vh}.head{margin:16px 0}main .card{padding:15px}#entry{flex-direction:column}.field input,.field select{font-size:16px}.field:has(select){grid-template-columns:1fr;gap:4px}.field:has(select)>span{font-size:13px;color:var(--muted)}main .toolbar{justify-content:space-between}}
+
+#screen{user-select:none;-webkit-user-drag:none;object-position:50% 50%;touch-action:manipulation}
+#monitor[data-ready] #screen{cursor:crosshair}
+#monitor:fullscreen,#monitor.wide{position:fixed;inset:0;width:100%;height:100%;max-width:none;z-index:40;top:0;display:flex;flex-direction:column;border-radius:0;overflow:auto;padding:max(6px,env(safe-area-inset-top)) 0 max(6px,env(safe-area-inset-bottom))}
+#monitor:is(:fullscreen,.wide) #frame{min-height:120px;flex:1;height:auto}
+#monitor:is(:fullscreen,.wide) #help{display:none}
+#monitor .barActions{display:flex;align-items:center;gap:6px}
+#monitor .barActions button{background:#203650;color:white;border-color:#48617e;min-width:44px}
+#monitor .barActions button:disabled{cursor:default;opacity:.55}
+#monitor[data-ready] #mode{color:#9eeacd}
+#monitor #help{font-size:13px;color:#bdd0e7;line-height:1.5;margin:0 16px 14px}
+#monitor #hint{color:#ffe899;font-size:13px;text-align:center;padding:10px;background:#213959}
+#monitor #arrowKeys{display:flex;gap:6px}
+#monitor #arrowKeys button{font-size:18px;font-weight:650;padding:6px}
+#monitor #arrowKeys svg{vertical-align:middle}
+#report{margin:14px 0 0;padding-top:6px;border-top:1px solid var(--line)}
+#report summary{font-size:15px;gap:8px}
+#report summary > span{flex:1;color:var(--muted);font-size:13px;font-weight:550}
+#report h3{font-size:14px;margin:14px 0 5px}
+#report ol{list-style:none;margin:4px 0 10px;padding:0}
+#report li{display:grid;grid-template-columns:84px 1fr;gap:6px;padding:5px 0;font-size:14px;line-height:1.35}
+#report li span{font-variant-numeric:tabular-nums;text-align:right;color:var(--muted);padding-right:5px}
+#report .warn{color:#99520c}#report .ok{color:var(--green)}
+#report .toolbar{margin-top:10px;align-items:center}
+#report textarea{width:100%;margin-top:8px;font:inherit}
+#reportTip{font-size:14px;color:#7b4005;padding:12px;margin-top:10px;background:#fff7e3;border-radius:10px}
+#draftSummary{font-size:14px;line-height:1.45;display:grid;gap:4px}
+#draftSummary:empty{display:none}
+@media(max-width:755px){
+ main #monitor{padding:0}
+ #monitor .screenBar{padding:10px 12px;gap:8px}
+ #monitor .barActions{margin-left:auto}
+ #monitor #help{margin:0 12px 10px}
+ #monitor #expand{font-size:13px;padding:8px}
+ #monitor[data-guide] #frame{height:55dvh}
+ main .toolbar #send{flex:1}
+ #report li{font-size:13px;grid-template-columns:76px 1fr}
+}
 </style></head><body>${adminNav('/admin/support')}
 <main>
 <div class="head"><div><h1>Поддержка водителя</h1><small id="device">Taxi Radar и Кишинёв · Android</small></div>
@@ -72,17 +108,31 @@ main .toolbar{justify-content:flex-end}
 <section id="waiting" class="card" hidden><div class="eyebrow">Подтверждение</div><h2>Назовите водителю эти цифры</h2>
 <div id="verify"></div><p>Когда цифры совпадут, попросите водителя разрешить показ нужного окна. Ожидаем подтверждения…</p></section>
 <section id="session" hidden>
-<div class="monitor card" id="monitor"><div class="screenBar"><strong><i class="dot"></i>Экран водителя</strong><span id="age">Подключено</span></div>
-<div id="frame"><span id="placeholder">Ожидаем первый кадр…</span><img id="screen" alt="Текущий экран с телефона водителя" hidden></div>
-<div class="screenBar"><span>Только просмотр</span><button id="expand">Увеличить</button></div></div>
+<div class="monitor card" id="monitor">
+<div class="screenBar"><strong><i class="dot"></i><span id="caption">Экран водителя</span></strong><span id="age">Подключено</span></div>
+<div id="frame"><span id="placeholder">Ожидаем первый кадр…</span><img id="screen" alt="Экран водителя" draggable="false" hidden></div>
+<div id="hint" role="status" hidden></div>
+<div class="screenBar"><strong id="mode">Только просмотр</strong><div class="barActions">
+<div id="arrowKeys" hidden>
+<button id="up" title="Прокрутить редактор вверх" aria-label="Вверх по редактору"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10l6-6 6 6M10 4v12"/></svg></button>
+<button id="down" title="Прокрутить редактор вниз" aria-label="Вниз по редактору"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10l6 6 6-6M10 16V4"/></svg></button>
+</div>
+<button id="expand">Увеличить</button></div></div>
+<p id="help"></p></div>
 <div id="tools">
 <section class="card"><h2>Последняя проверка на телефоне</h2><div id="checklist">
 <div class="check" id="flight"><b>Режим полёта</b><span></span></div>
 <div class="check" id="app"><b>Остановка и запуск приложения</b><span></span></div></div>
-<p>Попросите водителя остановить VPN Кишинёва и открыть «Адаптация устройства». Сначала «Проверить шторку», затем «Проверить приложение». Обе проверки сохраняют связь.</p></section>
+<p>Попросите водителя остановить VPN Кишинёва и открыть «Адаптация устройства». Сначала «Проверить шторку», затем «Проверить приложение». Обе проверки сохраняют связь.</p>
+<p id="reportTip" hidden></p>
+<details id="report"><summary>Отчёт об авиарежиме <span id="timing"></span></summary>
+<p id="traceHelp">Водитель может нажать «Поделиться этапами сбоя и временем» в разделе поддержки RC9.</p>
+<div id="timeline"></div>
+<div class="toolbar" id="copyBar" hidden><span class="muted" id="copyStatus" role="status"></span><button id="copyReport">Скопировать отчёт</button></div>
+<textarea id="copyFallback" aria-label="Скопируйте отчёт" hidden readonly rows="6"></textarea></details></section>
 <section id="apply" class="card"><div class="flex"><h2>Настройки</h2><span id="count" class="muted"></span></div>
-<p>При включённом VPN изменения Кишинёва недоступны. Новые значения вступят в силу после согласия водителя.</p>
-<div id="feedback" aria-live="polite"></div><div class="toolbar"><button id="revert">Сбросить</button><button id="send" class="cta" disabled>Отправить на телефон</button></div>
+<p id="applyHelp">При включённом VPN изменения Кишинёва недоступны. Новые значения вступят в силу после согласия водителя.</p>
+<div id="draftSummary"></div><div id="feedback" aria-live="polite"></div><div class="toolbar"><button id="revert">Сбросить</button><button id="send" class="cta" disabled>Отправить на телефон</button></div>
 </section>
 <div id="groups"></div></div></section></main>
 <script nonce="${nonce}">
@@ -148,17 +198,19 @@ async function request(path,body={},key=token,keep=false) {
    const error=new Error(json.error||'Ошибка подключения. Проверьте вход в админку.');
    error.status=res.status;throw error;
   }
-  if(path==='frame')return res.status===204?null:await res.blob();
+  if(path==='frame')return res.status===204?null:{blob:await res.blob(),id:res.headers.get('X-Support-Guide')||''};
   return await res.json();
  } finally {clearTimeout(timeout)}
 }
 function dropFrame(){
+ clearTimeout(frameTimer);frameId='';press=null;
  el('screen').hidden=true;el('screen').removeAttribute('src');el('placeholder').hidden=false;
  if(url) URL.revokeObjectURL(url);
  url=null;seq=0;lastFrame=0;
 }
 function finish(msg,send=true){
  const key=token;
+ closeWide();hint();guide=null;clickInFlight=moveInFlight=false;renderReport();el('draftSummary').replaceChildren();
  token='';round++;clearTimeout(timer);dropFrame();previousResult=null;baseline=null;locked=false;
  fields.clear();el('groups').replaceChildren();el('verify').textContent='';el('code').value='';
  el('device').textContent='Taxi Radar и Кишинёв · Android';el('actions').hidden=true;
@@ -177,10 +229,11 @@ function edits(){
  return result;
 }
 function update(){
+ paintGuide();
  const count=Object.keys(edits()).length;
  el('count').textContent=count?'Изменено · '+count:'';
- el('revert').disabled=locked||count===0;el('send').disabled=locked||count===0;
- for(const field of fields.values()) field.disabled=locked;
+ el('revert').disabled=locked||count===0;el('send').disabled=locked||count===0||!!guide&&!ready()||el('monitor').hasAttribute('data-offline');
+ for(const field of fields.values()) field.disabled=locked||!!guide;
 }
 function fill(settings) {
  baseline=settings;
@@ -218,6 +271,241 @@ function diagnosis(id,value) {
  box.querySelector('span').textContent=labels[value]||labels.NONE;
  box.className='check '+(['READY','STARTED','STOPPED','CHECK_OK','SWITCH_OK'].includes(value)?'ok':value&&value!=='NONE'?'warn':'');
 }
+// Only bounded stage codes are translated. Never copy session, driver or device data.
+const phases = {
+ START:'Начало', OPEN:'Запрошено открытие шторки', PANEL:'Показана панель быстрых настроек',
+ FOUND:'Найдена плитка авиарежима', STABLE:'Положение плитки подтверждено',
+ MISSING:'Плитка не распознана', LATE:'Ожидание затянулось', CHANGED:'Изменилась разметка шторки',
+ COVERED:'Плитка перекрыта', PIN:'Не совпала привязка', FOCUS:'Сменилось активное окно',
+ STATE:'Не удалось прочитать состояние авиарежима', RECHECK:'Повторная проверка перед нажатием',
+ TAP:'Попытка нажатия', REJECTED:'Нажатие отклонено', UNCONFIRMED:'Переключение не подтверждено',
+ CLOSE:'Шторка не закрылась', ERROR:'Проверка прервана'
+};
+const origins = {RUN:'Сценарий', PROBE:'Проверка шторки', PICK:'Привязка плитки'};
+const successes = {RUN:'Android подтвердил состояние авиарежима',PROBE:'Плитка проверена без переключения',PICK:'Плитка привязана'};
+let reportText='', reportKey='';
+function renderReport(trace,diagnostic) {
+ const rows = Array.isArray(trace) ? trace.slice(-12) : [];
+ const signature=JSON.stringify([rows,diagnostic]);
+ if(reportKey===signature)return;
+ reportKey=signature;
+ const blocks=[];
+ for(const row of rows) {
+  const result=typeof row==='string'&&/^(RUN|PICK|PROBE):([A-Z]+):(0|[1-9][0-9]{0,5})$/.exec(row);
+  if(!result)continue;
+  const [,origin,code,time]=result;
+  if(code!=='OK'&&!Object.hasOwn(phases,code))continue;
+  let block=blocks.at(-1);
+  if(!block||origin!==block.origin||code==='START'||Number(time)<block.last) {
+   block={origin,items:[]};blocks.push(block);
+  }
+  block.last=Number(time);
+  block.items.push({time,code,label:code==='OK'?successes[origin]:phases[code]});
+ }
+ const latest=blocks.at(-1);
+ const noTile=blocks.some(block=>block.origin==='RUN'&&
+   (['MISSING','LATE'].includes(block.items.at(-1).code)||(latest===block&&diagnostic==='NOT_FOUND')));
+ const tip=noTile?'При запуске не удалось вовремя найти плитку. В разделе «Кишинёв · Телефон и шторка» выберите «Ожидание шторки → Увеличенное». Затем попросите водителя проверить шторку.':'';
+ el('reportTip').hidden=!tip;el('reportTip').textContent=tip;
+ el('timing').textContent=latest?latest.last+' мс':'';
+ el('traceHelp').textContent=latest?'Время от начала каждой операции. До 12 последних этапов.':
+  'Водитель может нажать «Поделиться этапами сбоя и временем» в разделе поддержки RC9.';
+ el('copyBar').hidden=!latest;
+ el('copyStatus').textContent='';
+ el('copyFallback').hidden=true;el('copyFallback').value='';
+ el('timeline').replaceChildren();
+ const lines=['Taxi Radar · Авиарежим'];
+ blocks.forEach((block,index)=>{
+  const previous=index<blocks.length-1;
+  const title=block.origin==='RUN' && previous?'Последний сбой сценария':
+    (previous?'Предыдущая операция · ':blocks.length>1?'Затем · ':'')+origins[block.origin];
+  const h=document.createElement('h3'),list=document.createElement('ol');
+  h.textContent=title;
+  lines.push('',title);
+  block.items.forEach(({time,code,label},n)=>{
+   const li=document.createElement('li'),ms=document.createElement('span');
+   ms.textContent=time+' мс';
+   li.append(ms,document.createTextNode(label));
+   if(code==='OK')li.className='ok';
+   else if(n===block.items.length-1)li.className='warn';
+   list.append(li);lines.push(ms.textContent+' · '+label);
+  });
+  el('timeline').append(h,list);
+ });
+ if(tip)lines.push('',tip);
+ reportText=latest?lines.join('\\n'):'';
+}
+el('copyReport').onclick=async()=>{
+ if(!token||!reportText)return;
+ const current=reportText;
+ try{
+  await navigator.clipboard.writeText(current);
+  if(current===reportText)el('copyStatus').textContent='Скопировано';
+ }catch{
+  if(current!==reportText)return;
+  const input=el('copyFallback');input.value=current;input.hidden=false;input.focus();input.select();
+  el('copyStatus').textContent='Скопируйте выделенный текст';
+ }
+};
+let guide=null, frameId='', frameTimer, lastMove=-Infinity, lastStep=-Infinity;
+let press=null, clickInFlight=false, moveInFlight=false, hintTimer;
+function ready(){
+ return !!(token && guide && !locked && !clickInFlight && frameId===guide.id && url && !document.hidden &&
+    !el('monitor').hasAttribute('data-offline') && !el('screen').hidden &&
+    Date.now()-lastFrame<2500 && Date.now()-lastSuccess<2500);
+}
+function hint(msg=''){
+ clearTimeout(hintTimer);el('hint').textContent=msg;el('hint').hidden=!msg;
+ if(msg)hintTimer=setTimeout(()=>hint(),2600);
+}
+function bindGuide(next,settings){
+ const changed=next?.id!==guide?.id;
+ if(!changed&&(!next||JSON.stringify(next.draft)===JSON.stringify(guide.draft)))return;
+ const entered=!guide&&next;
+ guide=next||null;
+ if(changed){
+   if(frameId!==guide?.id)dropFrame();
+   press=null;clickInFlight=false;moveInFlight=false;hint();
+ }
+ if(!guide){
+   fill(settings);el('draftSummary').replaceChildren();
+   if(!locked)feedback('Совместный редактор закрыт. Предложения не отправляются автоматически.');
+   return;
+ }
+ if(entered){fill(settings);feedback()}
+ const summary=el('draftSummary');
+ summary.replaceChildren();
+ for(const [name,field] of fields){
+   const edited=Object.hasOwn(guide.draft,name);
+   const v=edited?guide.draft[name]:baseline[name];
+   if(field.type==='checkbox')field.checked=v;
+   else field.value=String(v);
+   if(edited){
+     const item=document.createElement('div');
+     const value=field.type==='checkbox'?(v?'Да':'Нет'):field.selectedOptions?.[0]?.text||String(v);
+     item.textContent=field.parentNode.firstChild.textContent+' · '+value;
+     summary.append(item);
+   }
+ }
+}
+function paintGuide(){
+ const can=ready();
+ el('monitor').toggleAttribute('data-ready',can);
+ el('monitor').toggleAttribute('data-guide',!!guide);
+ el('caption').textContent=guide?'Общий редактор':'Экран водителя';
+ el('arrowKeys').hidden=!guide;
+ el('up').disabled=el('down').disabled=!can;
+ el('mode').textContent=!guide?'Только просмотр':locked?'На подтверждении':clickInFlight?'Передаём…':can?'Мышь включена':'Ждём кадр';
+ el('help').textContent=guide?'Выбирайте настройки на изображении. Для прокрутки используйте колесо или стрелки. Поменяется только черновик.':
+   'В RC9 водитель может нажать «Разрешить мышь в редакторе». Остальные экраны доступны только для просмотра.';
+ el('applyHelp').textContent=guide?'Проверьте черновик с телефона. После отправки водитель сам решит, что сохранить.':
+   'При включённом VPN изменения Кишинёва недоступны. Новые значения вступят в силу после согласия водителя.';
+ el('revert').hidden=!!guide;
+}
+async function showFrame(frame,run,nextSeq,started){
+ const src=URL.createObjectURL(frame.blob);
+ const image=new Image();
+ image.alt=frame.id?'Общий редактор настроек':'Экран водителя';
+ image.draggable=false;image.src=src;
+ try{
+   await image.decode();
+   if(run!==round || document.hidden)return;
+   // Atomically replace the decoded pixels and their ID. Never address the previous frame.
+   const old=el('screen');
+   image.id='screen';old.replaceWith(image);
+   if(url)URL.revokeObjectURL(url);
+   url=src;seq=nextSeq;lastFrame=started;frameId=frame.id;
+   el('placeholder').hidden=true;
+   clearTimeout(frameTimer);
+   if(guide)frameTimer=setTimeout(()=>{if(run===round)update()},Math.max(1,2501-(Date.now()-lastFrame)));
+ }finally{if(src!==url)URL.revokeObjectURL(src)}
+}
+function relative(event){
+ const image=el('screen');
+ if(!ready()||event.target!==image||!image.naturalWidth||!image.naturalHeight)return;
+ const box=image.getBoundingClientRect();
+ const ratio=Math.min(box.width/image.naturalWidth,box.height/image.naturalHeight);
+ const w=image.naturalWidth*ratio, h=image.naturalHeight*ratio;
+ const x=event.clientX-box.left-(box.width-w)/2;
+ const y=event.clientY-box.top-(box.height-h)/2;
+ if(x<0||x>=w||y<0||y>=h)return;
+ return {x:Math.round(10000*x/w),y:Math.round(10000*y/h)};
+}
+async function guideAction(kind,point){
+ if(!point||!ready())return;
+ const t=performance.now(), move=kind==='move';
+ if(move){
+  if(moveInFlight||t-lastMove<230)return;
+  lastMove=t;moveInFlight=true;
+ }else{
+  if(t-lastStep<(kind==='pick'?200:360))return;
+  lastStep=t;clickInFlight=true;update();
+ }
+ const run=round, id=guide.id;
+ try{
+  await request('guide',{id,kind,...point});
+ }catch(e){
+  if(run!==round||guide?.id!==id)return;
+  if([401,403,410].includes(e.status))return finish('Сеанс завершён.');
+  if(e.status===409){
+   frameId='';press=null;
+   hint('Кадр изменился или предыдущее действие в пути. Дождитесь обновления.');
+  }else if(e.status===429)hint('Прокручивайте медленнее.');
+  else{
+   el('monitor').setAttribute('data-offline','');
+   hint('Действие не подтверждено. Проверьте соединение.');
+  }
+ }finally{
+  if(run===round&&guide?.id===id){
+   if(move)moveInFlight=false;
+   else clickInFlight=false;
+   update();
+  }
+ }
+}
+const frameBox=el('frame');
+frameBox.addEventListener('pointermove',e=>{
+ if(e.pointerType==='mouse'&&e.buttons===0)guideAction('move',relative(e));
+});
+frameBox.addEventListener('pointerdown',e=>{
+ press=null;
+ if(e.button!==0||!e.isPrimary||!relative(e))return;
+ press={id:guide.id,pointer:e.pointerId,x:e.clientX,y:e.clientY};
+});
+frameBox.addEventListener('pointercancel',()=>{press=null});
+frameBox.addEventListener('pointerup',e=>{
+ const start=press;press=null;
+ if(!start||start.pointer!==e.pointerId||start.id!==guide?.id||Math.hypot(start.x-e.clientX,start.y-e.clientY)>9)return;
+ guideAction('pick',relative(e));
+});
+frameBox.addEventListener('wheel',e=>{
+ if(!e.deltaY||e.ctrlKey)return;
+ const point=relative(e);
+ if(!point)return;
+ e.preventDefault();guideAction(e.deltaY>0?'down':'up',point);
+},{passive:false});
+for(const kind of ['up','down'])el(kind).onclick=()=>guideAction(kind,{x:5000,y:5000});
+document.addEventListener('visibilitychange',()=>{
+ if(!token||!document.hidden)return;
+ dropFrame();update();
+});
+function closeWide(){
+ if(document.fullscreenElement===el('monitor'))document.exitFullscreen().catch(()=>{});
+ el('monitor').classList.remove('wide');el('expand').textContent='Увеличить';
+}
+document.addEventListener('fullscreenchange',()=>{
+ press=null;
+ el('expand').textContent=document.fullscreenElement?'Свернуть':'Увеличить';
+});
+el('expand').onclick=async()=>{
+ const monitor=el('monitor');
+ if(document.fullscreenElement||monitor.classList.contains('wide'))return closeWide();
+ try{await monitor.requestFullscreen()}catch{
+  if(!token)return;
+  monitor.classList.add('wide');el('expand').textContent='Свернуть';
+ }
+};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&el('monitor').classList.contains('wide'))closeWide()});
 async function poll(run){
  if(!token||run!==round)return;
  try{
@@ -232,32 +520,41 @@ async function poll(run){
    el('device').textContent=status.device;
    if(!baseline)fill(status.settings);
    diagnosis('flight',status.diagnostic);diagnosis('app',status.appCode);
+   renderReport(status.trace,status.diagnostic);
    if(status.proposal){
-    locked=true;update();feedback('Ожидаем подтверждения водителя. Предложение открывается на телефоне в «Удалённой поддержке».');
-   }else if(status.result&&previousResult!==status.result.id){
-    previousResult=status.result.id;locked=false;fill(status.settings);
-    feedback(status.result.accepted?'Водитель подтвердил изменения. Настройки сохранены.':'Изменения не применены. Проверьте, остановлен ли VPN Кишинёва.',!status.result.accepted);
-   }
-   if(status.seq!==seq && status.seq>0 && !document.hidden){
-    const frame=await request('frame');
-    if(run!==round)return;
-    if(frame){
-     if(url)URL.revokeObjectURL(url);
-     url=URL.createObjectURL(frame);el('screen').src=url;
-     el('screen').hidden=false;el('placeholder').hidden=true;seq=status.seq;lastFrame=Date.now();
+    locked=true;
+    bindGuide(null,status.settings);
+    feedback('Ожидаем подтверждения водителя. Предложение открывается на телефоне в «Удалённой поддержке».');
+   }else{
+    bindGuide(status.guide,status.settings);
+    if(status.result&&previousResult!==status.result.id){
+     previousResult=status.result.id;locked=false;fill(status.settings);
+     feedback(status.result.accepted?'Водитель подтвердил изменения. Настройки сохранены.':'Изменения не применены. Проверьте, остановлен ли VPN Кишинёва.',!status.result.accepted);
     }
    }
+   update();
+   if(status.seq!==seq&&status.seq>0&&!document.hidden){
+    const started=Date.now();
+    const frame=await request('frame');
+    if(run!==round)return;
+    if(frame)await showFrame(frame,run,status.seq,started);
+    else dropFrame();
+    if(run!==round)return;
+   }
+   if(!status.seq&&seq)dropFrame();
    const age=lastFrame?Math.floor((Date.now()-lastFrame)/1000):null;
    el('age').textContent=age===null?'Подключено':age>3?'Кадр '+age+' с назад':'Сейчас';
    if(age>5)el('monitor').setAttribute('data-offline','');
+   update();
   }
  }catch(e){
   if(run!==round)return;
   if([401,403,410].includes(e.status)||Date.now()-lastSuccess>30000)return finish('Соединение завершено. Для нового сеанса нужен новый код.');
   el('monitor').setAttribute('data-offline','');el('age').textContent='Пауза';
   notify('Связь временно прервана. Показан последний доступный кадр.',true);
+  frameId='';press=null;update();
  }
- if(run===round&&token)timer=setTimeout(()=>poll(run),950);
+ if(run===round&&token)timer=setTimeout(()=>poll(run),guide?300:950);
 }
 el('entry').addEventListener('submit',async event=>{
  event.preventDefault();
@@ -277,26 +574,25 @@ el('entry').addEventListener('submit',async event=>{
   notify(e.status?e.message:'Не удалось подключиться. Проверьте сеть.',true);
  }
 });
-el('revert').onclick=()=>{fill(baseline);feedback()};
+el('revert').onclick=()=>{if(!locked&&!guide){fill(baseline);feedback()}};
 el('send').onclick=async()=>{
- if(!token||locked)return;
+ if(!token||locked||el('send').disabled||guide&&!ready())return;
  for(const field of fields.values())if(!field.validity.valid){
   field.closest('details').open=true;field.reportValidity();return;
  }
- const changes=edits();
+ const changes=guide?guide.draft:edits();
  if(!Object.keys(changes).length)return;
  const run=round;
  locked=true;update();feedback('Отправляем…');
  try{
-  await request('propose',{changes});
-  if(run===round)feedback('Отправлено. Водитель увидит изменения в разделе поддержки.');
+  await request('propose',guide?{changes,guideId:guide.id}:{changes});
+  if(run===round&&locked)feedback('Отправлено. Водитель увидит изменения в разделе поддержки.');
  }catch(e){
   if(run!==round)return;
   locked=false;update();feedback(e.status?e.message:'Проверьте подключение.',true);
  }
 };
 el('finish').onclick=()=>finish('Сеанс завершён.');
-el('expand').onclick=()=>{if(el('frame').requestFullscreen)el('frame').requestFullscreen().catch(()=>{});else el('frame').style.height='80vh'};
 window.addEventListener('pagehide',()=>finish('Сеанс завершён.'));
 </script></body></html>`;
 };

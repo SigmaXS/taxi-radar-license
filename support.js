@@ -18,6 +18,9 @@ const diagnostics = oneOf(['NONE','CHECK_OK','SWITCH_OK','ACCESS','OPEN','WINDOW
   'MOVED','COVERED','STATE','REJECTED','UNCONFIRMED','CLOSE']);
 const appCodes = oneOf(['NONE','READY','NO_LAUNCH','STOP_MISSING','CHECK_FAILED','STOPPED','STOP_FAILED',
   'STARTED','START_FAILED','RUNNING_CHECK','ACCESS']);
+const traceEntry = /^(?:RUN|PICK|PROBE):(?:START|OPEN|PANEL|FOUND|STABLE|MISSING|LATE|CHANGED|COVERED|PIN|FOCUS|STATE|RECHECK|TAP|REJECTED|UNCONFIRMED|OK|CLOSE|ERROR):(?:0|[1-9]\d{0,5})$/;
+const validTrace = trace => Array.isArray(trace) && trace.length <= 12 &&
+  trace.every(line => typeof line === 'string' && traceEntry.test(line));
 
 // No gestures, app launches, system settings, coordinates, scripts, credentials or arbitrary text.
 const fields = {
@@ -37,6 +40,29 @@ const fields = {
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
 const valid = value => object(value) && Object.keys(value).length > 0 &&
   Object.entries(value).every(([key, v]) => Object.hasOwn(fields,key) && fields[key](v));
+const guideId = id => typeof id === 'string' && /^[0-9a-f]{16}$/.test(id);
+const cursorKind = oneOf(['move','pick','up','down']);
+const cursorPosition = range(0,10000);
+const guideMs = 3000, cursorMs = 1300;
+
+// The phone alone can opt into its draft editor. This channel cannot address
+// another app, activate a setting or decide a proposal for the driver.
+function validGuide(g,settings) {
+  return object(g) && Object.keys(g).length === 2 && guideId(g.id) && object(g.draft) &&
+    Object.entries(g.draft).every(([key,value]) => Object.hasOwn(settings,key) && fields[key](value));
+}
+function forgetGuide(s) {
+  delete s.guide;
+  delete s.guideAt;
+  delete s.frameGuide;
+  delete s.cursor;
+}
+function guideActive(s,t) {
+  return s.state === 'active' && !s.proposal && s.guide && t - s.guideAt <= guideMs;
+}
+function guidedFrame(s,t) {
+  return guideActive(s,t) && s.frameGuide === s.guide.id && t - s.frameAt <= guideMs;
+}
 
 function protect(res) {
   res.set({
@@ -72,6 +98,8 @@ module.exports = function registerSupport(app, pool, options = {}) {
     for (const s of sessions) {
       if (s.until <= t || s.licenseUntil <= t ||
           (s.state === 'active' && t - Math.min(s.phoneAt,s.adminAt) >= idleMs)) end(s);
+      else if (s.guide && !guideActive(s,t)) forgetGuide(s);
+      else if (s.cursor && t - s.cursor.at >= cursorMs) delete s.cursor;
     }
   }
   const cleanup = setInterval(sweep, 1000);
@@ -129,7 +157,7 @@ module.exports = function registerSupport(app, pool, options = {}) {
           if (!sessions.has(s)) return gone(res);
         }
         s[side + 'At'] = now();
-        return await handler(req.body,res,s);
+        return await handler(req.body,res,s,req);
       } catch {
         if (!res.headersSent) return offline(res);
       }
@@ -172,39 +200,83 @@ module.exports = function registerSupport(app, pool, options = {}) {
       return gone(res);
     }
     Object.assign(s, {state:'active', device, settings, diagnostic, appCode, phoneAt:now(), until:now()+sessionMs, licenseUntil});
-    return res.json({ok:true});
+    return res.json({ok:true,guideVersion:1});
   });
 
-  post('phone','poll',['diagnostic','appCode'], ({diagnostic,appCode},res,s) => {
+  post('phone','poll',['diagnostic','appCode','trace','guide'], ({diagnostic,appCode,trace,guide},res,s) => {
     if ((diagnostic !== undefined && !diagnostics(diagnostic)) || (appCode !== undefined && !appCodes(appCode))) return invalid(res);
+    if ((trace !== undefined || guide !== undefined) && s.state !== 'active') return conflict(res);
+    if (trace !== undefined && !validTrace(trace)) return invalid(res);
+    if (guide != null && !validGuide(guide,s.settings)) return invalid(res);
+    let cursor;
     if (s.state === 'active') {
       if (diagnostic !== undefined) s.diagnostic = diagnostic;
       if (appCode !== undefined) s.appCode = appCode;
+      // Replace the entire short report. Omission (RC8) and [] (revocation) clear the prior one.
+      s.trace = trace?.slice();
+      if (s.proposal || !guide || guide.id !== s.guide?.id) forgetGuide(s);
+      if (guide && !s.proposal) {
+        const t = now();
+        s.guide = {id:guide.id, draft:{...guide.draft}};
+        s.guideAt = t;
+        if (s.cursor && s.cursor.data.id === guide.id && t - s.cursor.at < cursorMs) cursor = s.cursor.data;
+        delete s.cursor;
+      }
     }
-    return res.json({state:s.state,verify:s.verify,proposal:s.proposal});
+    return res.json({state:s.state,verify:s.verify,proposal:s.proposal,cursor});
   });
   post('admin','poll',[], (_,res,s) => {
     const remaining = Math.ceil((Math.min(s.until,s.licenseUntil)-now())/1000);
     return res.json({state:s.state,verify:s.verify,seq:s.seq,remaining,
-      device:s.device,diagnostic:s.diagnostic,appCode:s.appCode,settings:s.settings,proposal:s.proposal,result:s.result});
+      device:s.device,diagnostic:s.diagnostic,appCode:s.appCode,trace:s.trace,
+      guide:guideActive(s,now()) ? s.guide : undefined,
+      settings:s.settings,proposal:s.proposal,result:s.result});
   });
 
-  post('phone','frame',[], (data,res,s) => {
+  post('phone','frame',[], (data,res,s,req) => {
+    const guide = req.get('X-Support-Guide');
+    if (guide !== undefined && !guideId(guide)) return invalid(res);
     if (!Buffer.isBuffer(data) || data.length < 6 || data.length > maxJpeg ||
         data[0] !== 0xff || data[1] !== 0xd8 || data[2] !== 0xff ||
         data[data.length-2] !== 0xff || data[data.length-1] !== 0xd9) return invalid(res);
     s.jpeg = data;
     s.seq++;
+    s.frameAt = now();
+    s.frameGuide = guideActive(s,s.frameAt) && s.guide.id === guide ? guide : undefined;
+    if (!s.frameGuide) delete s.cursor;
     return res.json({ok:true});
   });
   post('admin','frame',[], (_,res,s) => {
     if (!s.jpeg) return res.status(204).end();
+    if (guidedFrame(s,now())) res.set('X-Support-Guide',s.frameGuide);
     return res.type('image/jpeg').end(s.jpeg);
   });
 
-  post('admin','propose',['changes'], ({changes},res,s) => {
+  post('admin','guide',['id','kind','x','y'], ({id,kind,x,y},res,s) => {
+    if (!guideId(id) || !cursorKind(kind) || !cursorPosition(x) || !cursorPosition(y)) return invalid(res);
+    const t = now();
+    if (!guidedFrame(s,t) || s.guide.id !== id) return conflict(res);
+    const recent = (s.guideHits || []).filter(at => t - at < 1000);
+    if (recent.length >= 10) return busy(res);
+    recent.push(t);
+    s.guideHits = recent;
+    if (s.cursor && s.cursor.data.kind !== 'move') {
+      if (kind !== 'move') return conflict(res);
+    } else s.cursor = {at:t, data:{id,kind,x,y}};
+    return res.json({ok:true});
+  });
+
+  post('admin','propose',['changes','guideId'], ({changes,guideId:id},res,s) => {
     if (s.proposal) return fail(res,409,'Дождитесь ответа водителя.');
+    if (id !== undefined || s.guide) {
+      // Only the exact draft currently visible on this driver's phone can be submitted.
+      if (!guidedFrame(s,now()) || s.guide.id !== id || !object(changes) ||
+          Object.keys(changes).length !== Object.keys(s.guide.draft).length ||
+          !Object.entries(s.guide.draft).every(([key,value]) => Object.hasOwn(changes,key) && changes[key] === value))
+        return fail(res,409,'Черновик изменился или редактор закрыт. Проверьте экран водителя.');
+    }
     if (!valid(changes) || Object.keys(changes).some(key => !Object.hasOwn(s.settings,key))) return invalid(res);
+    forgetGuide(s);
     s.proposal = {id:randomBytes(8).toString('hex'),changes};
     delete s.result;
     return res.json({id:s.proposal.id});
