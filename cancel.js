@@ -314,7 +314,7 @@ module.exports = function registerCancel(app, pool, { isValidDeviceId, escapeHtm
       }).join('');
 
       res.send(`<!DOCTYPE html>
-      <html lang="ru"><head><meta charset="UTF-8"><title>«Отмена» — ключи и подписки</title>
+      <html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>«Отмена» — ключи и подписки</title>
       <style>
         body { font-family: sans-serif; background: #f0f2f5; padding: 25px; margin: 0; }
         .card { background: #fff; border-radius: 10px; padding: 20px; max-width: 1150px; margin: 0 auto 20px; box-shadow: 0 4px 12px rgba(0,0,0,0.06); }

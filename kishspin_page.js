@@ -6,102 +6,54 @@ module.exports = function page(adminNav, nonce = '') {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>КишСпин · Такси Радар</title>
+<title>Кишинёв · Taxi Radar</title>
+</head>
+<body class="tr-dashboard">
+${adminNav('/admin/kishspin')}
+${require('./admin_licenses')}
 <style>
-body{font:15px/1.4 sans-serif;background:#f0f2f5;color:#1a365d;margin:0;padding:25px}
-nav{position:sticky;top:0;z-index:10;background:#f0f2f5;margin:-25px -25px 18px}
-#tabs>div{position:static!important;margin:0!important}
-#menu{display:none}
-main{max-width:1190px;margin:auto}
-main *,dialog,dialog *{box-sizing:border-box}
-.card,dialog{background:#fff;border:0;border-radius:10px;padding:20px;margin-bottom:20px;box-shadow:0 4px 12px #0000000f}
-dialog{width:min(420px,94vw);margin:auto;color:inherit}
-dialog::backdrop{background:#1a365d66}
-h1,h2,p{margin:0}h1{font-size:24px}h2{font-size:19px}
-p,small{font-size:14px;color:#4a5568}small{display:block}
-button,input{font:inherit;border:1px solid #bed2e7;color:inherit;background:white;border-radius:8px;min-height:42px;padding:8px 13px}
-button{cursor:pointer;color:#225b97;font-weight:bold;touch-action:manipulation}
-button:hover{filter:brightness(.95)}
-button:disabled{opacity:.6;cursor:wait}
-:focus-visible{outline:3px solid #3182ce;outline-offset:2px}
-input{font-size:16px;min-width:0;width:100%}
-.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.blue,.green{background:#2b6cb0;border-color:transparent;color:white}
-.green{background:#23794e}
-#duration{display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin-top:14px}
-#duration label{font-weight:bold}
+dialog{width:min(420px,94vw);margin:auto;color:inherit;border:1px solid var(--line);border-radius:16px;padding:20px}
+dialog::backdrop{background:#10203585}
+#editor input{width:100%;margin-top:6px}
 #days{width:90px}
-#presets{display:flex;gap:6px}
-#presets [aria-pressed=true]{background:#ebf8ff;border-color:#2b6cb0;box-shadow:inset 0 0 0 1px #2b6cb0}
+#duration{margin-bottom:0}
 #issue{margin-left:auto}
-.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:16px 0 10px}
-.stats button{display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap;background:#f8fafc;border-color:#e2e8f0;color:#4a5568;text-align:left;font-weight:normal}
-.stats [aria-pressed=true]{background:#ebf8ff;color:#1a4d82;border-color:#2b6cb0;box-shadow:inset 0 0 0 1px #2b6cb0}
-.stats strong{font-size:24px;color:#2b6cb0}
-.stats [data-state=active] strong{color:#23794e}
-#output{margin-top:14px;background:#effaf4;border-radius:8px;padding:14px;border:1px solid #b8e2c9}
-#value{font:bold 21px monospace;letter-spacing:.05em;max-width:260px}
+#output{margin-top:14px;background:#effaf4;border-radius:10px;padding:14px;border:1px solid #a4dcc0}
+#value{font:bold 21px monospace;letter-spacing:.05em;max-width:264px}
 #output p{margin-top:7px}
 #search{flex:1 1 250px}
 #tools,.space{margin-top:13px}
-[role=alert]:not(:empty){margin:10px 0;color:#a32727;font-weight:bold;overflow-wrap:anywhere}
-table{border-collapse:collapse;width:100%;margin-top:12px;text-align:left;font-size:14px;font-variant-numeric:tabular-nums}
-th,td{padding:11px 9px}th{background:#2b6cb0;color:white}
-th:first-child{border-radius:7px 0 0 0}th:last-child{border-radius:0 7px 0 0}
-td{border-bottom:1px solid #e2e8f0;vertical-align:middle}
-td small{font-size:13px}
-td:nth-child(2),td:nth-child(3){width:20%;overflow-wrap:anywhere}
+[role=alert]:not(:empty){margin:10px 0;color:var(--red);font-weight:bold;overflow-wrap:anywhere}
+td:nth-child(2),td:nth-child(3){width:20%}
 td:nth-child(3) b{display:block}
-.edit{text-align:left;font-size:14px;max-width:100%;padding:5px 0;border:0;overflow-wrap:anywhere}
-.edit small{color:#2b6cb0;font-weight:normal}
-code{font:15px monospace;color:#884710;user-select:all}
-.badge{display:inline-block;background:#ebf8ff;color:#20588c;font-weight:bold;padding:4px 9px;border-radius:20px}
-.active{background:#e2f7e9;color:#216744}.expired{background:#edf2f7;color:#536479}
+.tr-dashboard button.edit{text-align:left;font-size:14px;max-width:100%;padding:5px 0;border:0;overflow-wrap:anywhere;background:transparent;color:var(--brand)}
+.tr-dashboard .edit small{color:var(--brand);font-weight:normal}
 #empty{text-align:center;padding:25px 0 8px}
-@media(max-height:640px){nav{position:static}}
 @media(max-width:900px){
- nav{position:static;padding:10px 12px;margin-bottom:0}
- #menu{display:flex;justify-content:space-between;width:100%}
- #menu[aria-expanded=false]+#tabs{display:none}
- #tabs>div>div{grid-template-columns:repeat(2,minmax(0,1fr))!important;padding:0!important}
- #tabs a{font-size:14px!important;padding:10px 3px!important}
- main{margin:0 -13px}
- .card{padding:14px;margin-bottom:12px}
- .stats{gap:7px;grid-template-columns:repeat(2,minmax(0,1fr))}
- .stats button{padding:6px 10px;font-size:14px}
- .stats strong{font-size:20px}
- table,tbody,tr,td{display:block}
- thead{display:none}
- tr{padding:10px 0;border-top:2px solid #e2e8f0}
- td,td:nth-child(2),td:nth-child(3){width:100%;display:grid;grid-template-columns:36% minmax(0,1fr);align-items:center;gap:6px;border:0;padding:5px 0}
- td:before{content:attr(data-title);color:#4a5568}
- td>*{justify-self:start}
- #value{max-width:none}
- #search{flex-basis:100%}
+  .tr-dashboard .admin-cards #rows td{display:grid;grid-template-columns:34% minmax(0,1fr);gap:8px;align-items:center}
+  #rows td:before{content:attr(data-title);color:var(--muted);font-size:13px}
+  #rows td>*{justify-self:start;min-width:0}
+  #value{max-width:none;width:100%}
+  #search{flex-basis:100%}
 }
-@media(max-width:720px){#issue{margin-left:0}#duration{justify-content:space-between}}
-@media(max-width:540px){#issue,#presets{width:100%}#presets button{flex:1;padding:8px 4px}.row{gap:8px}}
+@media(max-width:720px){#issue{margin-left:0}}
+@media(max-width:540px){#issue,#presets{width:100%}.row{gap:8px}}
 </style>
-</head>
-<body>
-<nav aria-label="Разделы админки">
-<button id="menu" aria-controls="tabs" aria-expanded="false">Такси Радар · КишСпин <span>☰</span></button>
-<div id="tabs">${adminNav('/admin/kishspin')}</div>
-</nav>
 <main>
+<div class="page-title"><h1>Кишинёв</h1><span>Отдельная активация · время Кишинёва</span></div>
 <section class="card">
- <h1>🍇 КишСпин</h1>
- <p>На первый ввод ключа есть 7 суток. Срок доступа отсчитывается с момента активации.</p>
- <div id="duration">
+ <div class="row"><h2>Новый ключ</h2><a class="action-link" href="#devices">К устройствам ↓</a></div>
+ <p class="body-note">Ключ нужно ввести за 7 суток. Доступ начнётся с момента активации.</p>
+ <div id="duration" class="toolbar">
   <label for="days">Срок в сутках</label>
   <input id="days" type="number" inputmode="numeric" min="1" max="365" step="1" required value="1" aria-describedby="range" autocomplete="off">
   <small id="range">от 1 до 365</small>
-  <div id="presets" role="group" aria-label="Быстрый выбор срока">
+  <div id="presets" class="presets" role="group" aria-label="Быстрый выбор срока">
    <button data-days="1" aria-pressed="true">1 день</button>
    <button data-days="7" aria-pressed="false">7 дней</button>
    <button data-days="30" aria-pressed="false">30 дней</button>
   </div>
-  <button class="green" id="issue">＋ Создать ключ</button>
+  <button class="primary" id="issue">Создать ключ</button>
  </div>
  <p id="issueError" role="alert"></p>
  <div id="output" hidden>
@@ -114,18 +66,18 @@ code{font:15px monospace;color:#884710;user-select:all}
   <button data-state="active" aria-pressed="false">Активные <strong>—</strong></button>
   <button data-state="expired" aria-pressed="false">Истекли <strong>—</strong></button>
  </div>
- <p>Модель телефона и версия Android появятся после проверки из КишСпина 0.5. Старые версии их не передают. ID показывает первые 12 символов отпечатка устройства. Имя или заметку можно добавить вручную.</p>
+ <details><summary>Что видно после активации</summary><p>Показаны первые 12 символов ID. Модель и версия Android появятся, если телефон их передал. Нажмите на метку, чтобы изменить её.</p></details>
 </section>
-<section class="card">
+<section class="card" id="devices">
  <div class="row"><h2>Ключи и устройства</h2><small id="updated">Загрузка…</small></div>
  <div id="tools" class="row">
-  <input type="search" id="search" autocomplete="off" spellcheck="false" aria-label="Поиск по ключу, метке, модели или ID" placeholder="Ключ, последние 4 символа, метка, модель или ID">
+  <input type="search" id="search" autocomplete="off" spellcheck="false" aria-label="Поиск по ключу, метке, модели или ID" placeholder="Ключ, метка, модель или ID">
   <button id="reset">Сбросить</button><button id="reload" class="blue">Обновить</button>
  </div>
- <p class="space" id="count" aria-live="polite"></p>
+ <p class="search-note" id="count" aria-live="polite"></p>
  <p role="alert" id="loadError"></p><p role="alert" id="searchError"></p>
- <table>
-  <thead><tr><th>Статус</th><th>Ключ и метка</th><th>Устройство</th><th>Выдан</th><th>Активирован</th><th>Срок и остаток</th></tr></thead>
+ <table class="admin-cards">
+  <thead><tr><th scope="col">Статус</th><th scope="col">Ключ и метка</th><th scope="col">Устройство</th><th scope="col">Выдан</th><th scope="col">Активирован</th><th scope="col">Срок и остаток</th></tr></thead>
   <tbody id="rows"></tbody>
  </table>
  <p id="empty" hidden></p>
@@ -153,7 +105,7 @@ function client() {
   const validTime = t => Number.isSafeInteger(t) && t > 0 && t <= 253402300799;
   const duration = days => days + ' ' + (days % 10 === 1 && days % 100 !== 11 ? 'день'
     : [2, 3, 4].includes(days % 10) && ![12, 13, 14].includes(days % 100) ? 'дня' : 'дней');
-  const dateFormat = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'medium' });
+  const dateFormat = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'medium', timeZone: 'Europe/Chisinau' });
   const date = t => dateFormat.format(new Date(t * 1000));
   const names = { active: 'Активен', new: 'Свободен', expired: 'Истёк' };
   let records = [], state = 'all', query = '', hash = '', request = 0, editing = null;
@@ -280,7 +232,6 @@ function client() {
       if (n === request) $('reload').disabled = false;
     }
   }
-  $('menu').onclick = () => $('menu').setAttribute('aria-expanded', String($('menu').getAttribute('aria-expanded') !== 'true'));
   $('reload').onclick = load;
   filters.forEach(btn => btn.onclick = () => { state = btn.dataset.state; render(); });
   $('reset').onclick = () => {

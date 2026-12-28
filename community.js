@@ -42,7 +42,7 @@ const PLACE_TYPES = ['food', 'wash', 'fuel', 'coffee', 'wc', 'tire', 'parking', 
 const AIRPORT_QUEUE_MINUTES = 5;
 
 module.exports = function registerCommunity(app, pool, { isValidDeviceId, escapeHtml }) {
-  pool.query(`
+  const baseTables = pool.query(`
     CREATE TABLE IF NOT EXISTS chat_users (
       device_id VARCHAR(100) PRIMARY KEY,
       nickname VARCHAR(24) NOT NULL,
@@ -163,7 +163,10 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
       finished TIMESTAMP
     );
     ALTER TABLE trip_reports ADD COLUMN IF NOT EXISTS note VARCHAR(40);
-  `).catch(err => console.error('Community tables init error:', err));
+  `).then(() => true, err => {
+    console.error('Community tables init error:', err);
+    return false;
+  });
 
   // ---------- общее ----------
 
@@ -1244,50 +1247,84 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
 
   // ---------- точность цен: наш расчёт против Яндекса ----------
 
+  const tripMember = handler => member(async (req, res, deviceId) => {
+    if (!await tripTables) return res.status(503).json({ ok: false });
+    return handler(req, res, deviceId);
+  });
+  // Ensure extensions to trip_reports run after the base table exists, including on a new server.
+  const tripTables = require('./trips')(app, pool, { member: tripMember, escapeHtml, baseTables });
+  const tripKey = b => typeof b.client_id === 'string' && /^[\w-]{8,40}$/.test(b.client_id) ? b.client_id : null;
+  const bani = (value, max = 2_000_000) => Number.isSafeInteger(value) && value >= 0 && value <= max;
   const num = (v, min, max) => {
+    if (v == null || v === '' || typeof v !== 'number' && typeof v !== 'string') return null;
     const x = Number(v);
     return Number.isFinite(x) && x >= min && x <= max ? x : null;
   };
 
   // Поездка началась: наш расчёт с карточки и что показал навигатор Яндекса.
-  app.post('/api/trips/start', member(async (req, res, deviceId) => {
-    if (tooOften('trip:' + deviceId, 20, 60 * 60 * 1000)) return res.json({ ok: false });
+  app.post('/api/trips/start', tripMember(async (req, res, deviceId) => {
     const b = req.body;
-    const estPrice = num(b.est_price, 1, 20000);
-    if (estPrice == null) return res.json({ ok: false });
+    const clientId = tripKey(b);
+    if (b.receipt === true && !clientId) return res.json({ ok: false });
+    // Existing installations have a NOT NULL column. Zero is internal only; mine exposes null.
+    const estPrice = b.receipt === true && b.est_price == null ? 0 : num(b.est_price, 1, 20000);
+    if (!Number.isInteger(estPrice)) return res.json({ ok: false });
     // client_id — номер поездки от телефона: телефон может прислать начало повторно
     // (очередь при плохой связи) — второй раз не записываем. at — когда это было на самом деле.
-    const clientId = /^[\w-]{8,40}$/.test(String(b.client_id || '')) ? String(b.client_id) : null;
     const at = num(b.at, Date.now() - 3 * 86400e3, Date.now() + 60e3);
+    const find = async () => (await pool.query(
+      'SELECT id FROM trip_reports WHERE device_id = $1 AND client_id = $2', [deviceId, clientId])).rows[0];
     if (clientId) {
-      const old = (await pool.query('SELECT id FROM trip_reports WHERE device_id = $1 AND client_id = $2', [deviceId, clientId])).rows[0];
+      const old = await find();
       if (old) return res.json({ ok: true, id: String(old.id) });
     }
+    if (tooOften('trip:' + deviceId, 20, 60 * 60 * 1000)) return res.status(429).json({ ok: false });
     const r = await pool.query(
       `INSERT INTO trip_reports (tariff, stops, surge, est_price, est_km, est_min, nav_km, nav_min, nav_price, device_id, route_from, route_to, client_id, created)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE(to_timestamp($14 / 1000.0) AT TIME ZONE 'UTC', NOW())) RETURNING id`,
-      [cleanText(b.tariff, 20) || '?', num(b.stops, 0, 10) || 0, num(b.surge, 0, 5000) || 0, estPrice,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE(to_timestamp($14 / 1000.0) AT TIME ZONE 'UTC', NOW()))
+       ON CONFLICT (device_id, client_id) WHERE client_id IS NOT NULL DO NOTHING RETURNING id`,
+      [cleanText(b.tariff, 20) || '?', Math.round(num(b.stops, 0, 10) || 0), Math.round(num(b.surge, 0, 5000) || 0), estPrice,
         num(b.est_km, 0, 1000) || 0, num(b.est_min, 0, 1000) || 0,
-        num(b.nav_km, 0, 1000), num(b.nav_min, 0, 1000), num(b.nav_price, 1, 20000),
+        num(b.nav_km, 0, 1000), num(b.nav_min, 0, 1000), Math.round(num(b.nav_price, 1, 20000)) || null,
         // Для «Моих поездок» водителя (адреса хранятся 60 дней, см. trips.js).
         deviceId, cleanText(b.from, 120) || null, cleanText(b.to, 120) || null, clientId, at]
     );
-    res.json({ ok: true, id: String(r.rows[0].id) });
+    const saved = r.rows[0] || (clientId && await find());
+    res.json(saved ? { ok: true, id: String(saved.id) } : { ok: false });
   }));
 
   // Поездка закончилась: цена, км и минуты, которые показал Яндекс Про.
-  app.post('/api/trips/finish', member(async (req, res, deviceId) => {
+  app.post('/api/trips/finish', tripMember(async (req, res, deviceId) => {
     const b = req.body;
-    const clientId = /^[\w-]{8,40}$/.test(String(b.client_id || '')) ? String(b.client_id) : null;
+    const clientId = tripKey(b);
+    const receipt = b.receipt === true;
+    const moneyFields = ['yandex_bani', 'income_bani', 'received_bani', 'meter_bani', 'pro_bonus_bani', 'options_bani'];
+    if (receipt) {
+      if (!clientId || moneyFields.some(k => b[k] != null && !bani(b[k])) ||
+          (b.received_bani != null && b.received_bani !== b.income_bani) ||
+          (b.payment != null && !['', 'cash', 'card'].includes(b.payment))) return res.json({ ok: false });
+    } else if (moneyFields.some(k => b[k] != null)) return res.json({ ok: false });
     if (clientId) {
       // Из очереди телефона: могло прийти и через сутки — ищем поездку по её номеру.
       const at = num(b.at, Date.now() - 3 * 86400e3, Date.now() + 60e3);
-      await pool.query(
+      // Old clients understand only a positive, confirmed whole-lei passenger price.
+      const real = receipt ? (b.received_bani != null && b.yandex_bani > 0 ? Math.round(b.yandex_bani / 100) || null : null)
+        : Math.round(num(b.real_price, 1, 20000)) || null;
+      const done = await pool.query(
         `UPDATE trip_reports SET real_price = $3, real_min = $4, note = $5,
+           receipt = $7, yandex_bani = $8, income_bani = $9,
+           received_bani = CASE WHEN received_manual THEN received_bani ELSE $14 END,
+           meter_bani = $10, pro_bonus_bani = $11, options_bani = $12, payment = $13,
            finished = COALESCE(to_timestamp($6 / 1000.0) AT TIME ZONE 'UTC', NOW())
          WHERE device_id = $1 AND client_id = $2 AND finished IS NULL`,
-        [deviceId, clientId, num(b.real_price, 1, 20000), num(b.real_min, 0, 1000), cleanText(b.note, 40) || null, at]);
-      return res.json({ ok: true });
+        [deviceId, clientId, real, num(b.real_min, 0, 1000), cleanText(b.note, 40) || null, at,
+          receipt, b.yandex_bani ?? null, b.income_bani ?? null, b.meter_bani ?? null,
+          b.pro_bonus_bani ?? null, b.options_bani ?? null, receipt && b.payment || null, b.received_bani ?? null]);
+      if (done.rowCount) return res.json({ ok: true });
+      const replay = await pool.query(
+        'SELECT id FROM trip_reports WHERE device_id = $1 AND client_id = $2 AND finished IS NOT NULL',
+        [deviceId, clientId]);
+      return res.json({ ok: replay.rows.length > 0 });
     }
     await pool.query(
       `UPDATE trip_reports SET real_price = $2, real_km = $3, real_min = $4, note = $5, finished = NOW()
@@ -1299,8 +1336,17 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
     res.json({ ok: true });
   }));
 
-  // «Мои поездки» и /admin/trips.
-  require('./trips')(app, pool, { member, escapeHtml });
+  // Only the driver's amount can be edited. Preserve all receipt readings, including zero.
+  app.post('/api/trips/received', tripMember(async (req, res, deviceId) => {
+    const id = tripKey(req.body);
+    const received = req.body.received_bani;
+    if (!id || !bani(received, 10_000_000)) return res.json({ ok: false });
+    const edited = await pool.query(
+      `UPDATE trip_reports SET received_bani = $3, received_manual = true
+       WHERE device_id = $1 AND client_id = $2 AND finished IS NOT NULL`,
+      [deviceId, id, received]);
+    res.json({ ok: edited.rowCount === 1 });
+  }));
 
   // Раз в сутки сами ищем ненайденные адреса в OpenStreetMap (отели, кафе, ТЦ).
   setTimeout(() => geocoder.autoResolveMisses().catch(() => {}), 2 * 60e3).unref();
@@ -1441,7 +1487,7 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
       const tagRows = tagStats.map(t => `<li>${escapeHtml((CLIENT_TAGS[t.tag] || {}).label || t.tag)}: ${t.n} отметок, ${t.phones} номеров</li>`).join('');
       const notice = req.query.msg ? `<p style="background:#ebf8ff;padding:10px;border-radius:6px;">${escapeHtml(req.query.msg)}</p>` : '';
 
-      res.send(`<!DOCTYPE html><html lang="ru"><head><meta charset="UTF-8"><title>Сообщество — Taxi Radar</title>
+      res.send(`<!DOCTYPE html><html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Сообщество — Taxi Radar</title>
         <style>
           body { font-family: sans-serif; background: #f0f2f5; padding: 25px; margin: 0; }
           .card { background: #fff; border-radius: 10px; padding: 20px; max-width: 1150px; margin: 0 auto 20px; box-shadow: 0 4px 12px rgba(0,0,0,0.06); }
@@ -1452,14 +1498,14 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
         ${notice ? `<div class="card">${notice}</div>` : ''}
         <div class="card"><h2>📍 Адреса, которые не нашлись (${addr.misses.length})</h2>
           <p style="font-size:13px;color:#4a5568;">Эти адреса не нашлись — цена по ним не показывалась. Впишите рядом настоящий адрес («Mitropolit Varlaam 7») или координаты с карты и нажмите «Сохранить» — дальше адрес будет находиться у всех. «Найти сам» — поискать этот текст у Яндекса и в OpenStreetMap (там есть отели, кафе, ТЦ). Бессмысленный текст (не адрес) — «Скрыть».</p>
-          <table><tr><th>Адрес с карточки</th><th>Раз</th><th>Последний</th><th></th></tr>${missRows || '<tr><td colspan="4">Все адреса находятся 👍</td></tr>'}</table>
+          <div class="admin-table" tabindex="0" role="region" aria-label="Ненайденные адреса"><table><tr><th>Адрес с карточки</th><th>Раз</th><th>Последний</th><th></th></tr>${missRows || '<tr><td colspan="4">Все адреса находятся 👍</td></tr>'}</table></div>
           <h3 style="margin-top:20px;">Свои точки адресов ${countLine ? `<span style="font-weight:normal;font-size:13px;">— ${escapeHtml(countLine)}</span>` : ''}</h3>
           <form method="POST" action="/admin/community/address" style="margin-bottom:10px;">
             <input type="text" name="q" placeholder="Адрес, как на карточке заказа">
             <input type="text" name="point" placeholder="47.0105, 28.8638" style="width:150px;">
             <button name="action" value="set" style="${btn}background:#38a169;">Добавить точку</button>
           </form>
-          <table><tr><th>Адрес</th><th>Точка</th><th>Откуда</th><th></th></tr>${pointRows || '<tr><td colspan="4">Пока нет</td></tr>'}</table>
+          <div class="admin-table" tabindex="0" role="region" aria-label="Свои точки адресов"><table><tr><th>Адрес</th><th>Точка</th><th>Откуда</th><th></th></tr>${pointRows || '<tr><td colspan="4">Пока нет</td></tr>'}</table></div>
         </div>
         <div class="card"><h2>🚕 Поездки и точность цены</h2><p>Перенесены на вкладку <a href="/admin/trips">«Поездки»</a>.</p></div>
         <div class="card"><h2>✈️ Аэропорт</h2><p>Сейчас в очереди водителей радара: <b>${escapeHtml(queue)}</b></p>
@@ -1469,7 +1515,7 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
           })()}
           <h3>Тексты экрана очереди (последние)</h3>
           <p style="font-size:13px;color:#4a5568;">Что радар видел на экране «Ожидание в очереди» — по ним проверяем, правильно ли читаются цифры.</p>
-          <table><tr><th>Когда</th><th>Текст</th></tr>${queueRaw.map(r => `<tr><td style="white-space:nowrap;">${escapeHtml(fmt(r.at))}</td><td style="font-size:12px;">${escapeHtml(r.text)}</td></tr>`).join('') || '<tr><td colspan="2">Пока не было</td></tr>'}</table>
+          <div class="admin-table" tabindex="0" role="region" aria-label="События очереди"><table><tr><th>Когда</th><th>Текст</th></tr>${queueRaw.map(r => `<tr><td style="white-space:nowrap;">${escapeHtml(fmt(r.at))}</td><td style="font-size:12px;">${escapeHtml(r.text)}</td></tr>`).join('') || '<tr><td colspan="2">Пока не было</td></tr>'}</table></div>
         </div>
         <div class="card"><h2>👤 Клиенты</h2>
           <p>Номера в базе не хранятся — только зашифрованные отпечатки. Проверить или очистить номер можно, только введя его.</p>
@@ -1494,7 +1540,7 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
         </div>
         <div class="card"><h2>✍ Отзывы о клиентах (последние 30)</h2>
           <p style="font-size:13px;color:#4a5568;">Водители видят отзыв сразу. Удаляйте оскорбления, личные данные и всё, что не о поездке.</p>
-          <table><tr><th>Когда</th><th>Отзыв</th><th>Кто</th><th></th></tr>${reviewRows || '<tr><td colspan="4">Отзывов пока нет</td></tr>'}</table>
+          <div class="admin-table" tabindex="0" role="region" aria-label="Отзывы о клиентах"><table><tr><th>Когда</th><th>Отзыв</th><th>Кто</th><th></th></tr>${reviewRows || '<tr><td colspan="4">Отзывов пока нет</td></tr>'}</table></div>
         </div>
         <div class="card"><h2>🚦 Общие пробки (по поездкам всех водителей)</h2>
           ${(() => {
@@ -1503,17 +1549,17 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
             const cell = (v, n) => v == null ? `<span style="color:#a0aec0;">— (${n})</span>` : `<b>×${v.toFixed(2)}</b> <span style="color:#718096;font-size:12px;">(${n})</span>`;
             const rows = Array.from({ length: 24 }, (_, h) => `<tr><td>${h}:00</td><td>${cell(t.wd[h], t.n_wd[h])}</td><td>${cell(t.we[h], t.n_we[h])}</td></tr>`).join('');
             return `<p style="font-size:13px;color:#4a5568;">Во сколько раз поездка дольше, чем по пустым дорогам. В скобках — сколько поездок (этот час ±1, за 60 дней). Нужно минимум 3. Всего примеров: <b>${t.total}</b>.</p>
-              <table><tr><th>Час</th><th>Будни</th><th>Выходные</th></tr>${rows}</table>`;
+              <div class="admin-table" tabindex="0" role="region" aria-label="Пробки по часам"><table><tr><th>Час</th><th>Будни</th><th>Выходные</th></tr>${rows}</table></div>`;
           })()}
         </div>
         <div class="card"><h2>📍 Места водителей (последние 50)</h2>
-          <table><tr><th>Тип</th><th>Название и заметка</th><th>Где</th><th>👍/👎</th><th></th></tr>${placeRows || '<tr><td colspan="5">Мест пока нет</td></tr>'}</table>
+          <div class="admin-table" tabindex="0" role="region" aria-label="Места"><table><tr><th>Тип</th><th>Название и заметка</th><th>Где</th><th>👍/👎</th><th></th></tr>${placeRows || '<tr><td colspan="5">Мест пока нет</td></tr>'}</table></div>
         </div>
         <div class="card"><h2>🗺 Метки на дороге (активные: ${reports.length})</h2>
-          <table><tr><th>Тип</th><th>Где</th><th>Поставлена</th><th>До</th><th>Кто</th><th></th></tr>${reportRows || '<tr><td colspan="6">Нет активных меток</td></tr>'}</table>
+          <div class="admin-table" tabindex="0" role="region" aria-label="Дорожные метки"><table><tr><th>Тип</th><th>Где</th><th>Поставлена</th><th>До</th><th>Кто</th><th></th></tr>${reportRows || '<tr><td colspan="6">Нет активных меток</td></tr>'}</table></div>
         </div>
         <div class="card"><h2>💬 Чат (последние 100)</h2>
-          <table><tr><th>Время</th><th>Кто</th><th>Сообщение</th><th></th></tr>${chatRows || '<tr><td colspan="4">Сообщений пока нет</td></tr>'}</table>
+          <div class="admin-table" tabindex="0" role="region" aria-label="Чат"><table><tr><th>Время</th><th>Кто</th><th>Сообщение</th><th></th></tr>${chatRows || '<tr><td colspan="4">Сообщений пока нет</td></tr>'}</table></div>
         </div>
         <script>
           // Длинные таблицы свёрнуты: видно 2 строки, остальное — кнопкой «Развернуть».
@@ -1527,7 +1573,7 @@ module.exports = function registerCommunity(app, pool, { isValidDeviceId, escape
             const label = () => b.textContent = folded ? 'Развернуть — ещё ' + (rows.length - 2) : 'Свернуть';
             b.onclick = () => { folded = !folded; hide(folded); label(); };
             hide(true); label();
-            t.after(b);
+            (t.closest('.admin-table') || t).after(b);
           });
         </script>
       </body></html>`);

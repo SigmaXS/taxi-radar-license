@@ -228,7 +228,7 @@ const payments = require('./payments')(app, pool, { isValidDeviceId, escapeHtml,
 // «Отмена» — отдельный продукт: свой тест, ключи и подписка.
 require('./cancel')(app, pool, { isValidDeviceId, escapeHtml, generateCode, adminNav: require('./admin_nav').adminNav });
 
-app.get('/', (req, res) => res.send('Taxi Radar License Server is running.'));
+app.get('/', (req, res) => res.set('X-Taxi-Radar-Revision', 'receipts-20').send('Taxi Radar License Server is running.'));
 
 // Ссылка-приглашение: кнопка скачать APK и код друга, который ввести при первом запуске.
 app.get('/invite/:code?', (req, res) => {
@@ -719,297 +719,26 @@ app.post('/api/check-license', guard.limitIp('check', 600, 3600 * 1000), async (
 });
 
 // Админ-панель (закрыта паролем — см. requireAdmin)
-app.get('/admin/view-devices', async (req, res) => {
+const renderDevices = require('./devices_page');
+async function viewDevices(req, res) {
+  res.set({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'});
   try {
     const devicesQuery = await pool.query('SELECT * FROM devices ORDER BY last_seen DESC NULLS LAST');
-    const keysQuery = await pool.query('SELECT * FROM app_keys');
+    const keysQuery = await pool.query('SELECT * FROM app_keys ORDER BY created DESC NULLS LAST');
     const trialsQuery = await pool.query('SELECT COUNT(*) FROM trial_history');
     const referralsQuery = await pool.query('SELECT device_id, code, referred_by, rewarded, kept, revoked, purchase_rewarded, rewarded_at FROM referrals');
 
-    const refByDevice = new Map(referralsQuery.rows.map(r => [r.device_id, r]));
-    const ownerOfCode = new Map(referralsQuery.rows.map(r => [r.code, r.device_id]));
-    const devById = new Map(devicesQuery.rows.map(d => [d.device_id, d]));
-    const invitedByCode = new Map();
-    let referredDevices = 0;
-    for (const r of referralsQuery.rows) {
-      if (!r.referred_by) continue;
-      referredDevices++;
-      const s = invitedByCode.get(r.referred_by) || { invited: 0, paid: 0, list: [] };
-      s.invited++;
-      if (r.purchase_rewarded) s.paid++;
-      s.list.push(r);
-      invitedByCode.set(r.referred_by, s);
-    }
-    // Кто это: модель телефона и начало ID (полный ID — в подсказке).
-    const whoHtml = id => {
-      const d = devById.get(id);
-      return `<code title="${escapeHtml(id)}">${escapeHtml(String(id).slice(0, 8))}…</code>${d && d.device_info ? ' ' + escapeHtml(phoneOf(d.device_info)) : ''}`;
-    };
-    // Что с бонусом за этого друга.
-    const bonusOf = r => r.purchase_rewarded ? '💎 купил ключ — бонус окончательный'
-      : r.revoked ? '✖ бонус снят — не пользовался'
-      : r.kept ? '✔ пользуется, +2 дн. остались'
-      : r.rewarded ? `⏳ +2 дн. на проверке до ${escapeHtml(shortDate(new Date(new Date(r.rewarded_at).getTime() + 7 * 86400e3)))}`
-      : 'ввёл код';
-
-    const now = Date.now();
-
-    // С версии 1.9 приложение подписано новым ключом, и Android выдаёт ему
-    // другой ANDROID_ID — тот же телефон приходит как новое устройство.
-    // Подсказываем пары: новая версия и старая с той же моделью и Android,
-    // у старой подписка длиннее.
-    const phoneOf = info => (info || '').replace(/\s*·\s*v[\d.]+\s*$/, '').trim();
-    const versionOf = info => {
-      const m = (info || '').match(/v(\d+)\.(\d+)/);
-      return m ? Number(m[1]) * 100 + Number(m[2]) : 0;
-    };
-    const signed = d => versionOf(d.device_info) >= 109;
-    const transferPairs = [];
-    for (const nd of devicesQuery.rows.filter(signed)) {
-      for (const od of devicesQuery.rows) {
-        if (od.device_id === nd.device_id || signed(od) || od.status === 'banned') continue;
-        const samePhone = od.device_info && phoneOf(od.device_info) === phoneOf(nd.device_info);
-        if (samePhone && new Date(od.expires) > new Date(nd.expires)) transferPairs.push({ from: od, to: nd });
-      }
-    }
-    const shortDate = d => new Date(d).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Chisinau' });
-    const pairRows = transferPairs.map(p => `
-      <tr>
-        <td>${escapeHtml(phoneOf(p.to.device_info))}</td>
-        <td><code>${escapeHtml(p.from.device_id)}</code><br><span style="font-size:12px;color:#718096;">${escapeHtml(p.from.device_info || '')} · до ${escapeHtml(shortDate(p.from.expires))} · ${escapeHtml(p.from.type || '')}</span></td>
-        <td><code>${escapeHtml(p.to.device_id)}</code><br><span style="font-size:12px;color:#718096;">${escapeHtml(p.to.device_info || '')} · до ${escapeHtml(shortDate(p.to.expires))}</span></td>
-        <td>
-          <form method="POST" action="/admin/transfer" style="margin:0;">
-            <input type="hidden" name="from" value="${escapeHtml(p.from.device_id)}">
-            <input type="hidden" name="to" value="${escapeHtml(p.to.device_id)}">
-            <button onclick="return confirm('Перенести подписку, ник в чате и приглашения на новый ID? Старая строка удалится.')" style="background:#38a169;color:#fff;border:none;padding:6px 10px;border-radius:4px;cursor:pointer;font-weight:bold;">Перенести</button>
-          </form>
-        </td>
-      </tr>`).join('');
-
-    let totalDevices = 0, onlineDevices = 0, activeSubs = 0, expiredSubs = 0, bannedDevices = 0;
-    // Версии: кто сидит на старой (по device_info «… · v1.15»). Считаем только живые подписки.
-    const latest = updates.latestVersion();
-    const latestNum = (() => { const m = String(latest.name).match(/(\d+)\.(\d+)/); return m ? Number(m[1]) * 100 + Number(m[2]) : 0; })();
-    const versionCounts = new Map();
-    let outdated = 0;
-
-    // Поиск по ID, ключу или телефону; платные (осталось больше 7 дней) — сверху.
-    const q = String(req.query.q || '').trim().toLowerCase();
-    // Страна: кнопки-фильтры (как во вкладке «Отмена»); «?» — старые версии, страну не присылают.
-    const FLAGS = { MD: '🇲🇩', KZ: '🇰🇿', RU: '🇷🇺', UA: '🇺🇦', RO: '🇷🇴', BY: '🇧🇾', UZ: '🇺🇿', KG: '🇰🇬', AM: '🇦🇲', GE: '🇬🇪', AZ: '🇦🇿' };
-    const flagOf = c => c ? (FLAGS[c] || '🌐') + ' ' + c : '❔';
-    const countryFilter = String(req.query.country || '').toUpperCase().replace(/[^A-Z?]/g, '').slice(0, 2);
-    const byCountry = new Map();
-    for (const d of devicesQuery.rows) {
-      if (new Date(d.expires).getTime() < now || d.status === 'banned') continue;
-      const c = d.country || '?';
-      const x = byCountry.get(c) || { n: 0, online: 0, ya: 0 };
-      x.n++;
-      if (now - new Date(d.last_seen).getTime() <= 5 * 60e3) x.online++;
-      if ((d.ya_ok || 0) > 0) x.ya++;
-      byCountry.set(c, x);
-    }
-    const countryChips = [...byCountry.entries()].sort((a, b) => b[1].n - a[1].n).map(([c, x]) =>
-      `<a href="/admin/view-devices?country=${encodeURIComponent(c)}" style="display:inline-block;margin:4px;padding:7px 12px;border-radius:18px;text-decoration:none;border:1px solid #bee3f8;${countryFilter === c ? 'background:#2b6cb0;color:#fff;' : 'background:#ebf8ff;color:#2b6cb0;'}">
-        ${c === '?' ? '❔ не прислали' : flagOf(c)} · ${x.n} акт. · ${x.online} онлайн · Яндекс ✅ ${x.ya}</a>`).join('');
-    const daysLeftOf = d => (new Date(d.expires).getTime() - now) / 86400e3;
-    const isPaid = d => d.status !== 'banned' && d.status !== 'disabled' && daysLeftOf(d) > 7;
-    const shown = devicesQuery.rows
-      .filter(d => !countryFilter || (d.country || '?') === countryFilter)
-      .filter(d => {
-        if (!q) return true;
-        const r = refByDevice.get(d.device_id);   // ещё ищем по коду друга: своему и тому, по которому человек пришёл
-        return [d.device_id, d.key_code, d.device_info, d.type, r && r.code, r && r.referred_by].some(v => String(v || '').toLowerCase().includes(q));
-      })
-      .sort((a, b) => (isPaid(b) - isPaid(a)) || (new Date(b.last_seen || 0) - new Date(a.last_seen || 0)));
-    const paidCount = shown.filter(isPaid).length;
-    let groupShown = '';
-    const devicesList = shown.map(dev => {
-      const paid = isPaid(dev);
-      const group = paid ? 'paid' : 'rest';
-      const groupRow = group !== groupShown
-        ? `<tr><td colspan="5" style="background:${paid ? '#fefcbf' : '#edf2f7'};font-weight:bold;">${paid ? `💎 Подписка больше 7 дней — ${paidCount}` : `Остальные (7 дней и меньше, пробные, истёкшие) — ${shown.length - paidCount}`}</td></tr>`
-        : '';
-      groupShown = group;
-      totalDevices++;
-      const isBanned = dev.status === 'banned';
-      const isDisabled = dev.status === 'disabled';
-      const isExpired = new Date(dev.expires).getTime() < now;
-      const lastSeenDiffMin = Math.round((now - new Date(dev.last_seen).getTime()) / 60000);
-      const isOnline = lastSeenDiffMin <= 5 && !isBanned && !isDisabled && !isExpired;
-
-      if (isBanned) bannedDevices++;
-      else if (isDisabled || isExpired) expiredSubs++;
-      else activeSubs++;
-      if (isOnline) onlineDevices++;
-      const ver = versionOf(dev.device_info);
-      const old = latestNum > 0 && ver > 0 && ver < latestNum;
-      if (!isBanned && !isExpired && !isDisabled) {
-        const label = ver ? `${Math.floor(ver / 100)}.${ver % 100}` : '?';
-        versionCounts.set(label, (versionCounts.get(label) || 0) + 1);
-        if (old) outdated++;
-      }
-      const verBadge = ver ? `<span style="display:inline-block;margin-left:6px;padding:1px 7px;border-radius:10px;font-size:12px;font-weight:bold;${old ? 'background:#fed7d7;color:#c53030;' : 'background:#c6f6d5;color:#276749;'}">v${Math.floor(ver / 100)}.${ver % 100}${old ? ' устарела' : ''}</span>` : '';
-
-      let statusHtml;
-      if (isBanned) statusHtml = '<span style="color:#e53e3e;font-weight:bold;">● В бане</span>';
-      else if (isDisabled) statusHtml = '<span style="color:#dd6b20;font-weight:bold;">● Отключён</span>';
-      else if (isExpired) statusHtml = '<span style="color:#718096;">● Истек</span>';
-      else if (isOnline) statusHtml = '<span style="color:#38a169;font-weight:bold;">● Онлайн</span>';
-      else statusHtml = '<span style="color:#a0aec0;">● Оффлайн</span>';
-
-      // «Отключить» — только у тех, у кого подписка сейчас работает.
-      const canDisable = !isBanned && !isDisabled && !isExpired;
-
-      const ref = refByDevice.get(dev.device_id);
-      const refParts = [];
-      if (ref) {
-        const s = invitedByCode.get(ref.code) || { invited: 0, paid: 0, list: [] };
-        refParts.push(`реф. код <b>${escapeHtml(ref.code)}</b> · пригласил ${s.invited} (купили ${s.paid})`);
-        if (ref.referred_by) {
-          const from = ownerOfCode.get(ref.referred_by);
-          refParts.push(`пришёл по коду ${escapeHtml(ref.referred_by)}${from ? ' от ' + whoHtml(from) : ''} · ${bonusOf(ref)}`);
-        }
-        for (const f of s.list) refParts.push(`→ пригласил ${whoHtml(f.device_id)}: ${bonusOf(f)}`);
-      }
-      const refHtml = refParts.length
-        ? `<div style="font-size:12px;color:#4a5568;margin-top:3px;line-height:1.5;">${refParts.join('<br>')}</div>`
-        : '';
-
-      const expDate = new Date(dev.expires);
-      const formattedDate = expDate.toLocaleString('ru-RU', {
-        day: '2-digit', month: '2-digit', year: 'numeric',
-        hour: '2-digit', minute: '2-digit', second: '2-digit'
-      });
-
-      return groupRow + `
-        <tr style="${paid ? 'background:#fffff0;' : ''}">
-          <td style="white-space:nowrap;">${statusHtml}</td>
-          <td><div style="font-weight:bold;">${escapeHtml(dev.key_code)}</div><div style="font-size:12px;color:#718096;">${escapeHtml(dev.type || '')}</div></td>
-          <td>
-            <div style="font-weight:600;">${dev.device_info ? escapeHtml(dev.device_info) : '<span style="color:#a0aec0;">— старая версия приложения</span>'}${verBadge}</div>
-            <code style="background:#feebc8;color:#c05621;padding:2px 6px;border-radius:4px;font-size:12px;">${escapeHtml(dev.device_id)}</code>
-            ${dev.country || dev.ya_accounts != null ? `<div style="font-size:12px;margin-top:3px;">${escapeHtml(flagOf(dev.country))}${dev.ya_accounts == null ? '' :
-              dev.ya_ok > 0 ? ` · <span style="color:#276749;font-weight:bold;">Яндекс ✅ ${dev.ya_ok}${dev.ya_accounts > dev.ya_ok ? ' из ' + dev.ya_accounts : ''}</span>`
-              : ` · <span style="color:#c05621;font-weight:bold;">🔑 нет входа в Яндекс${dev.ya_accounts ? ' (Яндекс не принял' + (dev.ya_err ? ': ' + escapeHtml(dev.ya_err) : '') + ')' : ''}</span>`}${dev.ya_region ? ' · сайт .' + escapeHtml(dev.ya_region) : ''}</div>` : ''}
-            ${refHtml}
-          </td>
-          <td>${escapeHtml(formattedDate)}${paid ? `<br><span style="font-size:12px;font-weight:bold;color:#b7791f;">осталось ${Math.floor(daysLeftOf(dev))} дн.</span>` : ''}</td>
-          <td style="white-space:nowrap;">
-            <form method="POST" action="/admin/action" style="display:inline;">
-              <input type="hidden" name="device_id" value="${escapeHtml(dev.device_id)}">
-              <input type="number" name="days" min="1" max="3650" placeholder="дней" style="width:62px;padding:4px;">
-              <button name="action" value="add_days" style="background:#38a169;color:#fff;border:none;padding:5px 9px;border-radius:4px;cursor:pointer;font-weight:bold;">+ Добавить</button>
-              <button name="action" value="sub_days" onclick="return confirm('Убрать указанное число дней?')" style="background:#c05621;color:#fff;border:none;padding:5px 9px;border-radius:4px;cursor:pointer;font-weight:bold;">− Убрать</button>
-              ${canDisable ? '<button name="action" value="disable" onclick="return confirm(\'Отключить подписку у этого устройства?\')" style="background:#718096;color:#fff;border:none;padding:5px 9px;border-radius:4px;cursor:pointer;">Отключить</button>' : ''}
-              ${isBanned ? '<button name="action" value="unban" style="background:#38a169;color:#fff;border:none;padding:5px 9px;border-radius:4px;cursor:pointer;font-weight:bold;">Разбанить</button>' : '<button name="action" value="ban" style="background:#e53e3e;color:#fff;border:none;padding:5px 9px;border-radius:4px;cursor:pointer;">В БАН</button>'}
-              <button name="action" value="unlink" style="background:#dd6b20;color:#fff;border:none;padding:5px 9px;border-radius:4px;cursor:pointer;">Удалить</button>
-            </form>
-          </td>
-        </tr>
-      `;
-    }).join('');
-
-    const freeKeysList = keysQuery.rows.map(k => `
-      <div style="background:#f7fafc; padding:8px 12px; margin:5px 0; border-radius:6px; display:flex; justify-content:space-between; align-items:center; border:1px solid #e2e8f0;">
-        <div><strong style="color:#2b6cb0;">${escapeHtml(k.key_code)}</strong> <span style="font-size:12px; color:#718096;">(${escapeHtml(k.type)})</span></div>
-        <form method="POST" action="/admin/delete-key" style="margin:0;">
-          <input type="hidden" name="key_code" value="${escapeHtml(k.key_code)}">
-          <button style="background:#e53e3e;color:#fff;border:none;padding:4px 8px;border-radius:4px;cursor:pointer;">Удалить</button>
-        </form>
-      </div>
-    `).join('');
-
-    res.send(`
-      <!DOCTYPE html>
-      <html lang="ru">
-      <head>
-        <meta charset="UTF-8">
-        <title>Аналитика и управление лицензиями</title>
-        <style>
-          body { font-family: sans-serif; background: #f0f2f5; padding: 25px; margin: 0; }
-          .card { background: #fff; border-radius: 10px; padding: 20px; max-width: 1150px; margin: 0 auto 20px; box-shadow: 0 4px 12px rgba(0,0,0,0.06); }
-          .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 15px; margin-bottom: 10px; }
-          .stat-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 15px; text-align: center; }
-          .stat-num { font-size: 24px; font-weight: bold; color: #2b6cb0; margin-top: 5px; }
-          .btn-group { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 15px; }
-          .gen-btn { border: none; padding: 8px 14px; border-radius: 5px; color: #fff; font-weight: bold; cursor: pointer; }
-          table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-          th { background: #2b6cb0; color: #fff; padding: 10px; text-align: left; }
-          td { padding: 10px; border-bottom: 1px solid #edf2f7; font-size: 14px; }
-        </style>
-      </head>
-      <body>
-        ${require('./admin_nav').adminNav('/admin/view-devices')}
-        <div class="card">
-          <h2>📊 Аналитика и Статистика (PostgreSQL)</h2>
-          ${req.query.msg ? `<p style="font-weight:bold;background:#ebf8ff;padding:10px;border-radius:6px;">${escapeHtml(req.query.msg)}</p>` : ''}
-          <div class="stats-grid">
-            <div class="stat-box"><div>Всего устройств</div><div class="stat-num">${totalDevices}</div></div>
-            <div class="stat-box"><div>⚡ Онлайн сейчас</div><div class="stat-num" style="color:#38a169;">${onlineDevices}</div></div>
-            <div class="stat-box"><div>✅ Активных</div><div class="stat-num" style="color:#3182ce;">${activeSubs}</div></div>
-            <div class="stat-box"><div>⏳ Истекли</div><div class="stat-num" style="color:#718096;">${expiredSubs}</div></div>
-            <div class="stat-box"><div>🚫 В бане</div><div class="stat-num" style="color:#e53e3e;">${bannedDevices}</div></div>
-            <div class="stat-box"><div>🎁 Взяли триал</div><div class="stat-num">${escapeHtml(trialsQuery.rows[0].count)}</div></div>
-            <div class="stat-box"><div>🤝 По рефералке</div><div class="stat-num">${referredDevices}</div></div>
-            <div class="stat-box"><div>⚠️ Старая версия</div><div class="stat-num" style="color:${outdated ? '#c53030' : '#38a169'};">${outdated}</div></div>
-          </div>
-          <div style="margin:6px 0 10px;">🌍 По странам (активные подписки): ${countryChips || '—'} ${countryFilter ? '<a href="/admin/view-devices" style="margin-left:8px;">все страны</a>' : ''}</div>
-          <p style="font-size:13px;color:#4a5568;">Версии у активных (последняя ${escapeHtml(latest.name)}): ${[...versionCounts.entries()].sort((a, b) => b[0].localeCompare(a[0], undefined, { numeric: true })).map(([v, n]) => `<b>${escapeHtml(v)}</b> — ${n}`).join(' · ')}.
-          ${outdated ? ` Напомнить старым обновиться — <a href="/admin/messages">сообщением водителям</a> «только у кого версия старее» (видят 1.17+; 1.16 видит жёлтую плашку, если поднять MIN_VERSION_CODE).` : ''}</p>
-        </div>
-        <div class="card">
-          <h2>🛠 Создать ключ</h2>
-          <div class="btn-group">
-            <form method="POST" action="/admin/generate" style="display:flex;gap:8px;align-items:center;">
-              <input type="number" name="days" min="1" max="3650" placeholder="дней" required style="width:80px;padding:7px;">
-              <button name="type" value="days" class="gen-btn" style="background:#38a169;">Создать ключ</button>
-            </form>
-            <form method="POST" action="/admin/generate"><button name="type" value="sub_1m" class="gen-btn" style="background:#e53e3e;">⚡ Тест 1 минута</button></form>
-          </div>
-          <h3 style="margin-top:20px; font-size:16px;">Свободные ключи (${keysQuery.rows.length}):</h3>
-          <div style="max-height: 150px; overflow-y: auto;">
-            ${freeKeysList || '<p style="color:#718096;">Нет свободных ключей</p>'}
-          </div>
-        </div>
-        <div class="card">
-          <h2>🔁 Перенос подписки на новую версию</h2>
-          <p style="font-size:13px;color:#4a5568;">С версии 1.9 тот же телефон приходит с новым ID. Перенос отдаёт новому ID срок и тариф старого (если он длиннее), ник и админку в чате, приглашения и отметки; старая строка удаляется.</p>
-          ${pairRows ? `<h3 style="font-size:15px;">Похоже на один и тот же телефон:</h3>
-          <table><thead><tr><th>Телефон</th><th>Старый ID (до 1.9)</th><th>Новый ID</th><th></th></tr></thead><tbody>${pairRows}</tbody></table>` : '<p style="color:#718096;">Подсказок нет: пар «старая версия → новая» с той же моделью не найдено.</p>'}
-          <form method="POST" action="/admin/transfer" style="margin-top:12px;">
-            <input type="text" name="from" placeholder="Старый ID" style="padding:6px;width:220px;">
-            →
-            <input type="text" name="to" placeholder="Новый ID" style="padding:6px;width:220px;">
-            <button onclick="return confirm('Перенести подписку со старого ID на новый? Старая строка удалится.')" style="background:#3182ce;color:#fff;border:none;padding:6px 10px;border-radius:4px;cursor:pointer;">Перенести вручную</button>
-          </form>
-        </div>
-        <div class="card">
-          <h2>🔑 Устройства в базе</h2>
-          <form method="GET" action="/admin/view-devices" style="display:flex;gap:8px;margin:6px 0 4px;">
-            <input name="q" value="${escapeHtml(q)}" placeholder="Поиск: ID устройства, ключ или модель телефона" style="flex:1;padding:12px;font-size:16px;border:2px solid #bee3f8;border-radius:8px;">
-            <button style="background:#2b6cb0;color:#fff;border:none;padding:12px 18px;border-radius:8px;font-weight:bold;font-size:16px;cursor:pointer;">Найти</button>
-            ${q ? '<a href="/admin/view-devices" style="align-self:center;">сбросить</a>' : ''}
-          </form>
-          ${q ? `<p>Найдено: <b>${shown.length}</b></p>` : ''}
-          <table>
-            <thead>
-              <tr><th>Статус</th><th>Ключ</th><th>Телефон / ID</th><th>Истекает</th><th>Действие</th></tr>
-            </thead>
-            <tbody>
-              ${devicesList || '<tr><td colspan="5" align="center">Нет устройств</td></tr>'}
-            </tbody>
-          </table>
-        </div>
-      </body>
-      </html>
-    `);
+    const query = req.method === 'POST' ? req.body : req.query;
+    res.type('html').send(renderDevices({ devicesQuery, keysQuery, trialsQuery, referralsQuery,
+      query: query || {}, latest: updates.latestVersion(), escapeHtml }));
   } catch (err) {
-    console.error(err);
-    res.status(500).send("Ошибка загрузки панели из базы данных");
+    console.error('Devices view unavailable', err.code);
+    res.status(500).send('Не удалось открыть список устройств');
   }
-});
+}
+// Новая форма не передаёт ключи в адресной строке. Сохранённые ссылки GET по-прежнему работают.
+app.get('/admin/view-devices', viewDevices);
+app.post('/admin/view-devices', viewDevices);
 
 app.post('/admin/generate', async (req, res) => {
   const { type } = req.body;
@@ -1033,9 +762,9 @@ app.post('/admin/generate', async (req, res) => {
       [newKey, hours, label, new Date()]
     );
   } catch (err) {
-    console.error(err);
+    return res.redirect('/admin/view-devices?msg=' + encodeURIComponent('Не удалось подтвердить создание ключа. Сначала сверьте свободные ключи.'));
   }
-  res.redirect('/admin/view-devices');
+  res.redirect('/admin/view-devices?issued=1#keys');
 });
 
 app.post('/admin/delete-key', async (req, res) => {

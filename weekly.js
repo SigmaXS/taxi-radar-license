@@ -2,6 +2,7 @@
 // если в Railway заданы TELEGRAM_BOT_TOKEN и TELEGRAM_ADMIN_CHAT_ID. Ту же сводку
 // видно в админке на вкладке «📊 Сводка» в любой момент.
 const { adminNav } = require('./admin_nav');
+const { fareSql } = require('./trips');
 
 module.exports = function setupWeekly(app, pool, { escapeHtml, latestVersion }) {
   pool.query(`CREATE TABLE IF NOT EXISTS admin_kv (k VARCHAR(40) PRIMARY KEY, v TEXT NOT NULL)`).catch(() => {});
@@ -22,9 +23,9 @@ module.exports = function setupWeekly(app, pool, { escapeHtml, latestVersion }) 
     const latestNum = lm ? Number(lm[1]) * 100 + Number(lm[2]) : 0;
     const outdated = versions.filter(d => { const m = (d.device_info || '').match(/v(\d+)\.(\d+)/); return m && Number(m[1]) * 100 + Number(m[2]) < latestNum; }).length;
     const trips = await one(`SELECT COUNT(*) AS n,
-        AVG(ABS(real_price - est_price)) FILTER (WHERE created > NOW() - INTERVAL '7 days') AS err_now,
-        AVG(ABS(real_price - est_price)) FILTER (WHERE created <= NOW() - INTERVAL '7 days') AS err_before
-      FROM trip_reports WHERE real_price IS NOT NULL AND note IS NULL AND created > NOW() - INTERVAL '14 days'`);
+        AVG(ABS(${fareSql.passenger} - est_price)) FILTER (WHERE created > NOW() - INTERVAL '7 days') AS err_now,
+        AVG(ABS(${fareSql.passenger} - est_price)) FILTER (WHERE created <= NOW() - INTERVAL '7 days') AS err_before
+      FROM trip_reports WHERE ${fareSql.valid} AND created > NOW() - INTERVAL '14 days'`);
     const weekTrips = await one(`SELECT COUNT(*) AS n FROM trip_reports WHERE created > NOW() - INTERVAL '7 days'`);
     const disputes = await one(`SELECT COUNT(*) AS n FROM trip_reports WHERE disputed IS NOT NULL AND NOT dispute_done`);
     const crashes = await one(`SELECT COUNT(*) FILTER (WHERE first_seen > NOW() - INTERVAL '7 days') AS new, COALESCE(SUM(n), 0) AS total FROM crash_reports WHERE last_seen > NOW() - INTERVAL '7 days'`);
@@ -91,7 +92,7 @@ module.exports = function setupWeekly(app, pool, { escapeHtml, latestVersion }) 
 
   app.get('/admin/weekly', async (req, res) => {
     const text = await build();
-    res.send(`<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Сводка — Taxi Radar</title>
+    res.send(`<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Сводка — Taxi Radar</title>
       <style>body{font-family:sans-serif;background:#f0f2f5;padding:25px;margin:0}.card{background:#fff;border-radius:10px;padding:20px;max-width:1150px;margin:0 auto 20px;box-shadow:0 4px 12px rgba(0,0,0,.06)}
       pre{white-space:pre-wrap;font-size:16px;line-height:1.5;font-family:inherit}button{border:0;padding:12px 18px;border-radius:8px;background:#2b6cb0;color:#fff;font-weight:bold;cursor:pointer;font-size:15px}</style></head><body>
       ${adminNav('/admin/weekly')}

@@ -46,7 +46,7 @@ function setup(app, pool) {
   // Страница загрузки (вход в /admin уже проверен requireAdmin).
   app.get('/admin/apk', async (req, res) => {
     const list = await pool.query('SELECT id, version_code, version_name, size, created, notes FROM app_builds ORDER BY id DESC LIMIT 10');
-    res.send(`<!doctype html><html lang="ru"><head><meta charset="utf-8">
+    res.send(`<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Обновление приложения</title>
 <style>body{font-family:sans-serif;background:#f0f2f5;padding:25px;margin:0;color:#1a202c}
 .wrap{background:#fff;border-radius:10px;padding:20px;max-width:1150px;margin:0 auto 20px;box-shadow:0 4px 12px rgba(0,0,0,.06)}

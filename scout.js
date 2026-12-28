@@ -30,16 +30,17 @@ const okCoord = (lat, lon) => typeof lat === 'number' && typeof lon === 'number'
   lat > 45 && lat < 49 && lon > 26 && lon < 31;
 const okSurge = v => v === null || (Number.isInteger(v) && v >= 0 && v <= 500);
 
-/** Надбавка в точке одна на все тарифы. Главный — Эконом: его старт (30) надёжен, и водители сверяют именно его.
- *  Комфорт/Комфорт+ в Go могут считаться иначе (другой старт, скидка аккаунта) и раньше перевешивали Эконом
- *  большинством (Эконом +15, а водителям уходило +6). Без Эконома — значение большинства остальных (при равенстве — большее). */
+// Телефон уже вычел старт каждого тарифа. Нулевая надбавка — тоже результат.
+// Доставка не заменяет недоступные пассажирские тарифы.
+function passengerTariff(values) {
+  return ['econom', 'comfort', 'comfortplus'].find(k => Number.isInteger(values?.[k]) && okSurge(values[k])) ?? null;
+}
 function single(values) {
-  if (Number.isInteger(values.econom)) return values.econom;
-  const known = Object.values(values).filter(v => Number.isInteger(v));
-  if (!known.length) return null;
-  const count = new Map();
-  known.forEach(v => count.set(v, (count.get(v) || 0) + 1));
-  return [...count.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0][0];
+  const tariff = passengerTariff(values);
+  return tariff ? values[tariff] : null;
+}
+function readValues(v = {}) {
+  return { econom: v.econom ?? null, comfort: v.comfort ?? v.business ?? null, comfortplus: v.comfortplus ?? null, express: v.express ?? null };
 }
 
 module.exports = function registerScout(app, { member, escapeHtml = s => String(s), pool }, options = {}) {
@@ -54,7 +55,14 @@ module.exports = function registerScout(app, { member, escapeHtml = s => String(
   if (pool) {
     pool.query(`CREATE TABLE IF NOT EXISTS scout_results (cell VARCHAR(30) PRIMARY KEY, at BIGINT NOT NULL, value INT, vals TEXT, lat DOUBLE PRECISION, lon DOUBLE PRECISION)`)
       .then(() => pool.query('SELECT * FROM scout_results WHERE at > $1', [now() - FRESH_MS]))
-      .then(r => r.rows.forEach(x => { if (!results.has(x.cell)) results.set(x.cell, { at: Number(x.at), value: x.value, values: JSON.parse(x.vals || '{}'), lat: x.lat, lon: x.lon }); }))
+      .then(r => r.rows.forEach(x => {
+        if (results.has(x.cell)) return;
+        // Старый агрегат мог выбрать максимальную надбавку, пересчитываем из сохранённых тарифов.
+        let values;
+        try { values = readValues(JSON.parse(x.vals || '{}')); } catch { return; }
+        if (!Object.values(values).every(okSurge)) return;
+        results.set(x.cell, { at: Number(x.at), value: single(values), values, lat: x.lat, lon: x.lon });
+      }))
       .catch(e => console.error('scout_results:', e.message));
   }
   function store(key, r) {
@@ -135,12 +143,17 @@ module.exports = function registerScout(app, { member, escapeHtml = s => String(
       if (!scouting(deviceId)) want(lat, lon, false, deviceId);
       if (req.body.urgent) hurry(lat, lon);
       const r = nearestOrAround({ lat, lon });
-      if (r) Object.assign(out, { surge: r.value, values: r.values, age_s: Math.round((now() - r.at) / 1000) });
+      if (r) Object.assign(out, { surge: r.value, tariff: passengerTariff(r.values), values: r.values, age_s: Math.round((now() - r.at) / 1000) });
       else Object.assign(out, { surge: null, scouting: scouts().length > 0 });
     }
     if (okCoord(b_lat, b_lon)) {
       if (km(CENTER, { lat: b_lat, lon: b_lon }) > radiusKm()) out.surge_b = 0;
-      else { if (!scouting(deviceId)) want(b_lat, b_lon, true, deviceId); const rb = nearestOrAround({ lat: b_lat, lon: b_lon }); out.surge_b = rb ? rb.value : null; }
+      else {
+        if (!scouting(deviceId)) want(b_lat, b_lon, true, deviceId);
+        const rb = nearestOrAround({ lat: b_lat, lon: b_lon });
+        out.surge_b = rb ? rb.value : null;
+        if (rb) out.tariff_b = passengerTariff(rb.values);
+      }
     } else forget(deviceId, true);
     res.json(out);
   }));
@@ -157,8 +170,8 @@ module.exports = function registerScout(app, { member, escapeHtml = s => String(
     if (!fresh && req.body.ask !== false) hurry(lat, lon);
     const r = nearestOrAround({ lat, lon });
     const out = { ok: true, exact: !!fresh, scouting: scouts().length > 0 };
-    if (fresh) Object.assign(out, { surge: own.value, values: own.values, age_s: Math.round((now() - own.at) / 1000) });
-    else if (r) Object.assign(out, { surge: r.value, values: r.values, age_s: Math.round((now() - r.at) / 1000) });
+    const source = fresh ? own : r;
+    if (source) Object.assign(out, { surge: source.value, tariff: passengerTariff(source.values), values: source.values, age_s: Math.round((now() - source.at) / 1000) });
     else out.surge = null;
     res.json(out);
   }));
@@ -207,16 +220,17 @@ module.exports = function registerScout(app, { member, escapeHtml = s => String(
     if (!scouts().includes(deviceId)) return res.status(403).json({ ok: false, code: 'not_scout' });
     const { lat, lon } = req.body;
     const v = req.body.values || {};
-    const values = { econom: v.econom ?? null, comfort: v.comfort ?? null, comfortplus: v.comfortplus ?? null, express: v.express ?? null };
+    const values = readValues(v);
     if (!okCoord(lat, lon) || !Object.values(values).every(okSurge)) return res.status(400).json({ ok: false, code: 'bad_result' });
     const value = single(values);
     const key = cellOf(lat, lon);
     // Ни по одному тарифу нет машин — «нет данных», а не 0; клетка снова встанет в очередь через минуту.
-    store(key, { at: now(), value, values, lat, lon });
+    // Старые разведчики могут присылать только доставку. Не затираем ею свежую проверку водителя.
+    if (value !== null || values.express === null) store(key, { at: now(), value, values, lat, lon });
     hp(deviceId).result = now();
     const w = wanted.get(key); if (w) w.lease = 0;
     urgent.delete(key);
-    const spread = Object.values(values).filter(Number.isInteger);
+    const spread = [values.econom, values.comfort, values.comfortplus].filter(Number.isInteger);
     if (spread.length > 1 && Math.max(...spread) !== Math.min(...spread)) {
       console.log(`scout: разные надбавки по тарифам в ${lat.toFixed(4)},${lon.toFixed(4)}: ${JSON.stringify(values)} — проверьте скидки аккаунта разведчика`);
     }
@@ -231,7 +245,7 @@ module.exports = function registerScout(app, { member, escapeHtml = s => String(
   app.post('/api/surge/report', member(async (req, res, deviceId) => {
     const { lat, lon } = req.body;
     const v = req.body.values || {};
-    const values = { econom: v.econom ?? null, comfort: v.comfort ?? null, comfortplus: v.comfortplus ?? null, express: v.express ?? null };
+    const values = readValues(v);
     if (!okCoord(lat, lon) || !Object.values(values).every(okSurge)) return res.status(400).json({ ok: false, code: 'bad_result' });
     const t = now();
     if (t - (reportAt.get(deviceId) || 0) < REPORT_MIN_MS) return res.json({ ok: true, skipped: true });
@@ -262,7 +276,7 @@ module.exports = function registerScout(app, { member, escapeHtml = s => String(
       .filter(x => x.d <= radius)
       .sort((a, b) => a.d - b.d)
       .slice(0, 60)
-      .map(({ r, d }) => ({ lat: +r.lat.toFixed(5), lon: +r.lon.toFixed(5), km: +d.toFixed(2), value: r.value, values: r.values, age_s: Math.round((t - r.at) / 1000) }));
+      .map(({ r, d }) => ({ lat: +r.lat.toFixed(5), lon: +r.lon.toFixed(5), km: +d.toFixed(2), value: r.value, tariff: passengerTariff(r.values), values: r.values, age_s: Math.round((t - r.at) / 1000) }));
     res.json({ ok: true, points });
   }));
 
@@ -292,14 +306,14 @@ module.exports = function registerScout(app, { member, escapeHtml = s => String(
         <td><b>${r ? (r.value == null ? 'нет машин' : '+' + r.value) : ''}</b></td>
         <td style="font-size:12px;color:#4a5568;">${r ? escapeHtml(JSON.stringify(r.values)) : ''}</td></tr>`).join('');
     const nav = (() => { try { return require('./admin_nav').adminNav('/admin/scout'); } catch { return ''; } })();
-    res.send(`<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta http-equiv="refresh" content="10"><title>Разведчик — Taxi Radar</title>
+    res.send(`<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="10"><title>Разведчик — Taxi Radar</title>
       <style>body{font-family:sans-serif;background:#f0f2f5;padding:25px;margin:0}.card{background:#fff;border-radius:10px;padding:20px;max-width:1150px;margin:0 auto;box-shadow:0 4px 12px rgba(0,0,0,.06)}
       table{width:100%;border-collapse:collapse;font-size:15px}td,th{padding:9px;border-bottom:1px solid #e2e8f0;text-align:left}th{background:#ebf4ff}</style></head><body>${nav}
-      <div class="card"><h2>🛰 Разведчик надбавки</h2>
+      <div class="card"><h2>Проверка надбавок</h2>
       <p>Телефонов-разведчиков: <b>${scouts().length}</b> · точек в очереди: <b>${wanted.size}</b> ·
       точку водителя проверяем раз в <b>${[...wanted.values()].filter(w => !w.b).length <= FEW ? '20 с' : 'минуту'}</b>, точку Б — раз в 2,5 мин.
       Точка пропадает, если радар водителя молчит 3 минуты. Страница обновляется каждые 10 с.</p>
-      <table><tr><th>Чья</th><th>Где</th><th>Водитель был</th><th>Проверено</th><th>Надбавка</th><th>По тарифам</th></tr>${rows || '<tr><td colspan="6">Очередь пустая — ни у кого из водителей с 2.3 радар сейчас не запущен.</td></tr>'}</table></div></body></html>`);
+      <table><tr><th>Чья</th><th>Где</th><th>Водитель был</th><th>Проверено</th><th>Надбавка</th><th>По тарифам</th></tr>${rows || '<tr><td colspan="6">В очереди пока нет точек.</td></tr>'}</table></div></body></html>`);
   });
 
   /** Для админки и проверки: сколько точек ждут и сколько свежих результатов. */
