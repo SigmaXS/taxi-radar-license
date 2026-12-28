@@ -209,6 +209,7 @@ function sendLicense(req, res, kind, deviceId, body) {
 }
 
 app.use('/admin', requireAdmin);
+require('./support')(app, pool);
 require('./analytics')(app, pool);
 
 // КишСпин использует тот же вход, но отдельную базу активаций.
